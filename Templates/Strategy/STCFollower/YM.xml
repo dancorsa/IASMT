@@ -575,7 +575,7 @@
       <FixedContracts>3</FixedContracts>
       <ContratoTP1>2</ContratoTP1>
       <ContratoTP2>1</ContratoTP2>
-      <ContratoTP3>0</ContratoTP3>
+      <ContratoTP3>1</ContratoTP3>
       <UseBreakEven>true</UseBreakEven>
       <BreakEvenPoints>0</BreakEvenPoints>
       <BreakEvenLockTicks>3</BreakEvenLockTicks>
