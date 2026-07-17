@@ -235,29 +235,29 @@
       <Parameter>
         <EnumValuesSerializable />
         <Increment>1</Increment>
-        <Max xsi:type="xsd:double">0.018</Max>
-        <Min xsi:type="xsd:double">0.018</Min>
+        <Max xsi:type="xsd:double">0.015</Max>
+        <Min xsi:type="xsd:double">0.015</Min>
         <Name>MaxDailyLossPct</Name>
         <ParameterTypeSerializable>System.Double, mscorlib, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</ParameterTypeSerializable>
-        <ValueSerializable>0,018</ValueSerializable>
+        <ValueSerializable>0,015</ValueSerializable>
       </Parameter>
       <Parameter>
         <EnumValuesSerializable />
         <Increment>1</Increment>
-        <Max xsi:type="xsd:int">10</Max>
-        <Min xsi:type="xsd:int">10</Min>
+        <Max xsi:type="xsd:int">4</Max>
+        <Min xsi:type="xsd:int">4</Min>
         <Name>MaxDailyTrades</Name>
         <ParameterTypeSerializable>System.Int32, mscorlib, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</ParameterTypeSerializable>
-        <ValueSerializable>10</ValueSerializable>
+        <ValueSerializable>4</ValueSerializable>
       </Parameter>
       <Parameter>
         <EnumValuesSerializable />
         <Increment>1</Increment>
-        <Max xsi:type="xsd:int">3</Max>
-        <Min xsi:type="xsd:int">3</Min>
+        <Max xsi:type="xsd:int">2</Max>
+        <Min xsi:type="xsd:int">2</Min>
         <Name>MaxConsecLosses</Name>
         <ParameterTypeSerializable>System.Int32, mscorlib, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</ParameterTypeSerializable>
-        <ValueSerializable>3</ValueSerializable>
+        <ValueSerializable>2</ValueSerializable>
       </Parameter>
       <Parameter>
         <EnumValuesSerializable />
@@ -406,20 +406,20 @@
       <Parameter>
         <EnumValuesSerializable />
         <Increment>1</Increment>
-        <Max xsi:type="xsd:int">930</Max>
-        <Min xsi:type="xsd:int">930</Min>
+        <Max xsi:type="xsd:int">1000</Max>
+        <Min xsi:type="xsd:int">1000</Min>
         <Name>HoraInicio</Name>
         <ParameterTypeSerializable>System.Int32, mscorlib, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</ParameterTypeSerializable>
-        <ValueSerializable>930</ValueSerializable>
+        <ValueSerializable>1000</ValueSerializable>
       </Parameter>
       <Parameter>
         <EnumValuesSerializable />
         <Increment>1</Increment>
-        <Max xsi:type="xsd:int">1530</Max>
-        <Min xsi:type="xsd:int">1530</Min>
+        <Max xsi:type="xsd:int">1500</Max>
+        <Min xsi:type="xsd:int">1500</Min>
         <Name>HoraFin</Name>
         <ParameterTypeSerializable>System.Int32, mscorlib, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</ParameterTypeSerializable>
-        <ValueSerializable>1530</ValueSerializable>
+        <ValueSerializable>1500</ValueSerializable>
       </Parameter>
       <Parameter>
         <EnumValuesSerializable />
@@ -579,9 +579,9 @@
       <UseBreakEven>true</UseBreakEven>
       <BreakEvenPoints>0</BreakEvenPoints>
       <BreakEvenLockTicks>3</BreakEvenLockTicks>
-      <MaxDailyLossPct>0.018</MaxDailyLossPct>
-      <MaxDailyTrades>10</MaxDailyTrades>
-      <MaxConsecLosses>3</MaxConsecLosses>
+      <MaxDailyLossPct>0.015</MaxDailyLossPct>
+      <MaxDailyTrades>4</MaxDailyTrades>
+      <MaxConsecLosses>2</MaxConsecLosses>
       <MaxWeeklyTrades>30</MaxWeeklyTrades>
       <MaxWeeklyLossPct>0.05</MaxWeeklyLossPct>
       <UseLimitEntry>false</UseLimitEntry>
@@ -598,8 +598,8 @@
       <UseAdaptiveSizing>false</UseAdaptiveSizing>
       <AdaptiveSizingThreshold>40</AdaptiveSizingThreshold>
       <UseTimeFilter>true</UseTimeFilter>
-      <HoraInicio>930</HoraInicio>
-      <HoraFin>1530</HoraFin>
+      <HoraInicio>1000</HoraInicio>
+      <HoraFin>1500</HoraFin>
       <SetupCooldownBars>3</SetupCooldownBars>
       <UseADXFilter>true</UseADXFilter>
       <ADXPeriod>14</ADXPeriod>

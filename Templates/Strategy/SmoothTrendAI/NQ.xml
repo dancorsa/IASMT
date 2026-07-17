@@ -84,11 +84,11 @@
       <Parameter>
         <EnumValuesSerializable />
         <Increment>1</Increment>
-        <Max xsi:type="xsd:boolean">true</Max>
-        <Min xsi:type="xsd:boolean">true</Min>
+        <Max xsi:type="xsd:boolean">false</Max>
+        <Min xsi:type="xsd:boolean">false</Min>
         <Name>EnableAIValidation</Name>
         <ParameterTypeSerializable>System.Boolean, mscorlib, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</ParameterTypeSerializable>
-        <ValueSerializable>True</ValueSerializable>
+        <ValueSerializable>False</ValueSerializable>
       </Parameter>
       <Parameter>
         <EnumValuesSerializable />
@@ -266,11 +266,11 @@
       <Parameter>
         <EnumValuesSerializable />
         <Increment>1</Increment>
-        <Max xsi:type="xsd:int">1530</Max>
-        <Min xsi:type="xsd:int">1530</Min>
+        <Max xsi:type="xsd:int">1500</Max>
+        <Min xsi:type="xsd:int">1500</Min>
         <Name>HoraFin</Name>
         <ParameterTypeSerializable>System.Int32, mscorlib, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</ParameterTypeSerializable>
-        <ValueSerializable>1530</ValueSerializable>
+        <ValueSerializable>1500</ValueSerializable>
       </Parameter>
       <Parameter>
         <EnumValuesSerializable />
@@ -293,20 +293,20 @@
       <Parameter>
         <EnumValuesSerializable />
         <Increment>1</Increment>
-        <Max xsi:type="xsd:int">5</Max>
-        <Min xsi:type="xsd:int">5</Min>
+        <Max xsi:type="xsd:int">4</Max>
+        <Min xsi:type="xsd:int">4</Min>
         <Name>MaxDailyTrades</Name>
         <ParameterTypeSerializable>System.Int32, mscorlib, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</ParameterTypeSerializable>
-        <ValueSerializable>5</ValueSerializable>
+        <ValueSerializable>4</ValueSerializable>
       </Parameter>
       <Parameter>
         <EnumValuesSerializable />
         <Increment>1</Increment>
-        <Max xsi:type="xsd:int">3</Max>
-        <Min xsi:type="xsd:int">3</Min>
+        <Max xsi:type="xsd:int">2</Max>
+        <Min xsi:type="xsd:int">2</Min>
         <Name>MaxConsecLosses</Name>
         <ParameterTypeSerializable>System.Int32, mscorlib, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</ParameterTypeSerializable>
-        <ValueSerializable>3</ValueSerializable>
+        <ValueSerializable>2</ValueSerializable>
       </Parameter>
       <Parameter>
         <EnumValuesSerializable />
@@ -320,11 +320,11 @@
       <Parameter>
         <EnumValuesSerializable />
         <Increment>1</Increment>
-        <Max xsi:type="xsd:double">0.05</Max>
-        <Min xsi:type="xsd:double">0.05</Min>
+        <Max xsi:type="xsd:double">0.04</Max>
+        <Min xsi:type="xsd:double">0.04</Min>
         <Name>MaxWeeklyLossPct</Name>
         <ParameterTypeSerializable>System.Double, mscorlib, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</ParameterTypeSerializable>
-        <ValueSerializable>0,05</ValueSerializable>
+        <ValueSerializable>0,04</ValueSerializable>
       </Parameter>
       <Parameter>
         <EnumValuesSerializable />
@@ -622,13 +622,13 @@
       <UseVWAPFilter>true</UseVWAPFilter>
       <UseQualityTimeFilter>false</UseQualityTimeFilter>
       <HoraInicio>1000</HoraInicio>
-      <HoraFin>1530</HoraFin>
+      <HoraFin>1500</HoraFin>
       <LogRejectedSignals>true</LogRejectedSignals>
       <SetupCooldownBars>5</SetupCooldownBars>
-      <MaxDailyTrades>5</MaxDailyTrades>
-      <MaxConsecLosses>3</MaxConsecLosses>
+      <MaxDailyTrades>4</MaxDailyTrades>
+      <MaxConsecLosses>2</MaxConsecLosses>
       <MaxWeeklyTrades>20</MaxWeeklyTrades>
-      <MaxWeeklyLossPct>0.05</MaxWeeklyLossPct>
+      <MaxWeeklyLossPct>0.04</MaxWeeklyLossPct>
       <UseLimitEntry>false</UseLimitEntry>
       <LimitOffsetTicks>2</LimitOffsetTicks>
       <UseMinRR>true</UseMinRR>

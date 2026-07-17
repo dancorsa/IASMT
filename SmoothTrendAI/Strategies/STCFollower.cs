@@ -109,9 +109,9 @@ namespace NinjaTrader.NinjaScript.Strategies
                 MinStopTicks        = 20;
                 UseFixedContracts   = true;
                 FixedContracts      = 6;
-                ContratoTP1         = 2;
-                ContratoTP2         = 2;
-                ContratoTP3         = 2;
+                ContratoTP1         = 4;
+                ContratoTP2         = 1;
+                ContratoTP3         = 1;
                 TP1Ratio            = 1.0;
                 TP2Ratio            = 2.0;
                 TP3Ratio            = 3.0;
@@ -122,16 +122,16 @@ namespace NinjaTrader.NinjaScript.Strategies
                 BreakEvenLockTicks = 4;
 
                 // Límites diarios y semanales
-                MaxDailyLossPct  = 0.018;
-                MaxDailyTrades   = 10;
-                MaxConsecLosses  = 3;
+                MaxDailyLossPct  = 0.015;
+                MaxDailyTrades   = 4;
+                MaxConsecLosses  = 2;
                 MaxWeeklyTrades  = 30;
                 MaxWeeklyLossPct = 0.05;
 
                 // Sesión
                 UseTimeFilter     = true;
-                HoraInicio        = 930;    // 9:30 — apertura RTH
-                HoraFin           = 1530;   // 15:30
+                HoraInicio        = 1000;   // 10:00 — mercado maduro post-apertura
+                HoraFin           = 1500;   // 15:00 — antes del cierre errático
 
                 // ADX: filtro de mercado lateral/neutral
                 UseADXFilter      = true;
@@ -627,9 +627,12 @@ namespace NinjaTrader.NinjaScript.Strategies
                 return;
             }
 
-            // Salida por cruce opuesto
-            if (isLong  && _cloud.HasCrossDownSignal) { CerrarPosicion("CloudCruce_Opuesto"); return; }
-            if (!isLong && _cloud.HasCrossUpSignal)   { CerrarPosicion("CloudCruce_Opuesto"); return; }
+            // Salida por cruce opuesto (mín 3 barras en trade para evitar falso cruce post-entrada)
+            if (CurrentBar - _entryBar >= 3)
+            {
+                if (isLong  && _cloud.HasCrossDownSignal) { CerrarPosicion("CloudCruce_Opuesto"); return; }
+                if (!isLong && _cloud.HasCrossUpSignal)   { CerrarPosicion("CloudCruce_Opuesto"); return; }
+            }
 
             // Breakeven: BreakEvenPoints=0 → activar en TP1; >0 → activar a X puntos de ganancia.
             // En modo TP1: n1 ya cierra ese bar, solo se mueve el stop de n2.
@@ -667,11 +670,25 @@ namespace NinjaTrader.NinjaScript.Strategies
         // ─── Cerrar toda la posición (señal opuesta u otras salidas manuales) ─
         private void CerrarPosicion(string razon)
         {
-            bool isLong = _activeDirection == "LONG";
+            bool   isLong  = _activeDirection == "LONG";
+            string n1      = isLong ? "STC_TP1_Long"  : "STC_TP1_Short";
+            string n2      = isLong ? "STC_TP2_Long"  : "STC_TP2_Short";
+            string n3      = isLong ? "STC_TP3_Long"  : "STC_TP3_Short";
+            string exitSig = "STC_Salida_" + razon;
 
-            // ExitLong/Short con fromEntrySignal vacío = cerrar TODOS los slots
-            if (isLong) ExitLong (Position.Quantity, "STC_Salida_" + razon, "");
-            else        ExitShort(Position.Quantity, "STC_Salida_" + razon, "");
+            // Salir de cada slot explícitamente para garantizar la cancelación de sus brackets
+            if (isLong)
+            {
+                ExitLong(0, exitSig, n1);
+                ExitLong(0, exitSig, n2);
+                ExitLong(0, exitSig, n3);
+            }
+            else
+            {
+                ExitShort(0, exitSig, n1);
+                ExitShort(0, exitSig, n2);
+                ExitShort(0, exitSig, n3);
+            }
 
             FinalizarPosicion(razon);
         }

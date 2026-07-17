@@ -124,7 +124,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 AIProviderParam     = STAAIProvider.Claude;
                 AIApiKey            = "";
                 AIMinConfidence     = 0.62;
-                EnableAIValidation  = true;
+                EnableAIValidation  = false;
 
                 // Riesgo
                 AccountCapital      = 50_000.0;
@@ -147,14 +147,14 @@ namespace NinjaTrader.NinjaScript.Strategies
                 UseVWAPFilter             = true;
                 UseQualityTimeFilter      = false;
                 HoraInicio                = 1000;   // 10:00
-                HoraFin                   = 1530;   // 15:30
+                HoraFin                   = 1500;   // 15:00
                 DireccionPermitida        = STADireccionPermitida.Ambas;
                 LogRejectedSignals        = true;
                 SetupCooldownBars         = 5;
-                MaxDailyTrades            = 5;
-                MaxConsecLosses           = 3;
+                MaxDailyTrades            = 4;
+                MaxConsecLosses           = 2;
                 MaxWeeklyTrades           = 20;
-                MaxWeeklyLossPct          = 0.05;
+                MaxWeeklyLossPct          = 0.04;
                 UseLimitEntry             = false;
                 LimitOffsetTicks          = 2;
                 UseMinRR                  = true;
@@ -437,6 +437,18 @@ namespace NinjaTrader.NinjaScript.Strategies
             // (BarRate, VWAP, dailyFilter, Elliott) pero sin esta guardia _lastSetupBar
             // se contamina durante el replay y bloquea la primera señal real por cooldown.
             if (State != State.Realtime) return;
+
+            // ── Detectar cierre por broker (stop o TP administrado por NT8) ──
+            if ((_positionOpen || _entrySubmitted) && Position.MarketPosition == MarketPosition.Flat)
+            {
+                if (_positionOpen) FinalizarPosicion("BrokerExit");
+                _entrySubmitted = false;
+                _positionOpen   = false;
+                return;
+            }
+
+            // ── Esperar fill de la orden de entrada ───────────────────────
+            if (_entrySubmitted && !_positionOpen) return;
 
             // ── Gestión de posición abierta (máxima prioridad) ────────────
             if (_positionOpen)
@@ -752,12 +764,9 @@ namespace NinjaTrader.NinjaScript.Strategies
 
                 SetStopLoss(isLongEntry ? "STA_Long" : "STA_Short",
                             CalculationMode.Price, risk.StopPrice, false);
-                SetProfitTarget(isLongEntry ? "STA_Long" : "STA_Short",
-                                CalculationMode.Price, risk.Target1Price);
                 if (_scaleInContracts > 0)
                 {
                     SetStopLoss("STA_ScaleIn", CalculationMode.Price, risk.StopPrice, false);
-                    SetProfitTarget("STA_ScaleIn", CalculationMode.Price, risk.Target2Price);
                 }
 
                 if (isLongEntry) EnterLong (initCtrs, "STA_Long");
@@ -772,8 +781,6 @@ namespace NinjaTrader.NinjaScript.Strategies
                 _mainEntryContracts = risk.Contracts;
                 SetStopLoss(isLongEntry ? "STA_Long" : "STA_Short",
                             CalculationMode.Price, risk.StopPrice, false);
-                SetProfitTarget(isLongEntry ? "STA_Long" : "STA_Short",
-                                CalculationMode.Price, risk.Target1Price);
 
                 bool usarLimite = UseLimitEntry && setup.SetupType == "CloudPullback";
                 if (usarLimite)
@@ -913,15 +920,14 @@ namespace NinjaTrader.NinjaScript.Strategies
                 return;
             }
 
-            // ── PRIORIDAD 1: Cruce opuesto de la nube → salida inmediata ──
-            if (isLong  && _cloud.HasCrossDownSignal) { CerrarPosicion("CloudCruce_Opuesto"); return; }
-            if (!isLong && _cloud.HasCrossUpSignal)   { CerrarPosicion("CloudCruce_Opuesto"); return; }
+            // ── PRIORIDAD 1: Cruce opuesto (mín 3 barras en trade para evitar falso cruce post-entrada) ──
+            if (CurrentBar - _entryBar >= 3)
+            {
+                if (isLong  && _cloud.HasCrossDownSignal) { CerrarPosicion("CloudCruce_Opuesto"); return; }
+                if (!isLong && _cloud.HasCrossUpSignal)   { CerrarPosicion("CloudCruce_Opuesto"); return; }
+            }
 
-            // ── PRIORIDAD 2: Stop Loss ────────────────────────────────────
-            if (isLong  && Low[0]  <= _activeStopPrice) { CerrarPosicion("StopLoss"); return; }
-            if (!isLong && High[0] >= _activeStopPrice) { CerrarPosicion("StopLoss"); return; }
-
-            // ── PRIORIDAD 3: TP1 parcial (50%) ────────────────────────────
+            // ── PRIORIDAD 2: TP1 parcial (50%) ────────────────────────────
             if (!_tp1Hit)
             {
                 bool tp1 = isLong ? High[0] >= _activeTarget1 : Low[0] <= _activeTarget1;
@@ -974,9 +980,6 @@ namespace NinjaTrader.NinjaScript.Strategies
 
                 _activeStopPrice = _trailingStopPrice;
                 ActualizarStopProtector(_activeStopPrice);
-
-                if (isLong  && Low[0]  <= _trailingStopPrice) { CerrarPosicion("TrailingStop"); return; }
-                if (!isLong && High[0] >= _trailingStopPrice) { CerrarPosicion("TrailingStop"); return; }
             }
 
             // ── PRIORIDAD 5: TP2 final ────────────────────────────────────
