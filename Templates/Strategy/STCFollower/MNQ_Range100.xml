@@ -451,11 +451,11 @@
       <Parameter>
         <EnumValuesSerializable />
         <Increment>1</Increment>
-        <Max xsi:type="xsd:int">15</Max>
-        <Min xsi:type="xsd:int">15</Min>
+        <Max xsi:type="xsd:int">12</Max>
+        <Min xsi:type="xsd:int">12</Min>
         <Name>ADXMinTrend</Name>
         <ParameterTypeSerializable>System.Int32, mscorlib, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</ParameterTypeSerializable>
-        <ValueSerializable>15</ValueSerializable>
+        <ValueSerializable>12</ValueSerializable>
       </Parameter>
       <Parameter>
         <EnumValuesSerializable />
@@ -603,7 +603,7 @@
       <SetupCooldownBars>3</SetupCooldownBars>
       <UseADXFilter>true</UseADXFilter>
       <ADXPeriod>14</ADXPeriod>
-      <ADXMinTrend>15</ADXMinTrend>
+      <ADXMinTrend>12</ADXMinTrend>
       <ShowCloudInStrategy>true</ShowCloudInStrategy>
       <ShowDashboard>true</ShowDashboard>
       <DashboardPosition>BottomLeft</DashboardPosition>
