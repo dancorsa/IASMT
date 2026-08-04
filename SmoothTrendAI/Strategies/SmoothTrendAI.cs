@@ -63,6 +63,7 @@ namespace NinjaTrader.NinjaScript.Strategies
         private bool          _tp1Hit;
         private double        _trailingStopPrice;
         private bool          _trailingActive;
+        private string        _lastFillReason;
         private STATradeRecord _activeRecord;
 
         // ─── Auxiliares ────────────────────────────────────────────────────
@@ -161,6 +162,8 @@ namespace NinjaTrader.NinjaScript.Strategies
                 MinRR                     = 1.5;
                 UseTimeExit               = true;
                 MaxBarsInTrade            = 25;
+                UseAdverseExcursionExit   = true;
+                AdverseExcursionPct       = 0.70;
                 UseSRFilter               = true;
                 SRDistanceTicks           = 10;
                 UseBarRateFilter          = false;
@@ -328,7 +331,7 @@ namespace NinjaTrader.NinjaScript.Strategies
 
             if (_positionOpen && Position.MarketPosition == MarketPosition.Flat)
             {
-                FinalizarPosicion("BrokerExit");
+                FinalizarPosicion(_lastFillReason ?? "BrokerExit");
                 return;
             }
             if (_entrySubmitted && !_positionOpen)
@@ -441,7 +444,7 @@ namespace NinjaTrader.NinjaScript.Strategies
             // ── Detectar cierre por broker (stop o TP administrado por NT8) ──
             if ((_positionOpen || _entrySubmitted) && Position.MarketPosition == MarketPosition.Flat)
             {
-                if (_positionOpen) FinalizarPosicion("BrokerExit");
+                if (_positionOpen) FinalizarPosicion(_lastFillReason ?? "BrokerExit");
                 _entrySubmitted = false;
                 _positionOpen   = false;
                 return;
@@ -810,6 +813,7 @@ namespace NinjaTrader.NinjaScript.Strategies
             _tp1Hit            = false;
             _trailingActive    = false;
             _trailingStopPrice = 0;
+            _lastFillReason    = null;
 
             // ── Preparar registro de journal ───────────────────────────────
             _activeRecord = new STATradeRecord
@@ -925,6 +929,19 @@ namespace NinjaTrader.NinjaScript.Strategies
             {
                 if (isLong  && _cloud.HasCrossDownSignal) { CerrarPosicion("CloudCruce_Opuesto"); return; }
                 if (!isLong && _cloud.HasCrossUpSignal)   { CerrarPosicion("CloudCruce_Opuesto"); return; }
+            }
+
+            // ── PRIORIDAD 1b: Excursión adversa (corte anticipado antes del cruce completo) ──
+            if (UseAdverseExcursionExit && !_tp1Hit)
+            {
+                double advTicks      = isLong ? (_activeEntryPrice - Low[0]) / TickSize
+                                               : (High[0] - _activeEntryPrice) / TickSize;
+                double fullStopTicks = Math.Abs(_activeEntryPrice - _activeStopPrice) / TickSize;
+                if (advTicks >= fullStopTicks * AdverseExcursionPct)
+                {
+                    CerrarPosicion("AdverseExcursion");
+                    return;
+                }
             }
 
             // ── PRIORIDAD 2: TP1 parcial (50%) ────────────────────────────
@@ -1052,6 +1069,7 @@ namespace NinjaTrader.NinjaScript.Strategies
             _scaleInPending   = false;
             _scaleInContracts = 0;
             _mainEntryContracts = 0;
+            _lastFillReason   = null;
         }
 
         private void ActualizarStopProtector(double stopPrice)
@@ -1077,8 +1095,21 @@ namespace NinjaTrader.NinjaScript.Strategies
                 return;
 
             string name = execution.Order.Name ?? "";
+            bool   isLong      = _activeDirection == "LONG";
+            bool   isEntryFill = (isLong  && execution.Order.OrderAction == OrderAction.Buy)
+                               || (!isLong && execution.Order.OrderAction == OrderAction.SellShort);
+
             if (name == "STA_Long" || name == "STA_Short")
             {
+                if (!isEntryFill)
+                {
+                    // Fill del stop protector, que comparte Order.Name con la entrada
+                    // (NT8 reutiliza el nombre entre la orden y sus brackets) — no tocar
+                    // _activeEntryPrice/_activeRecord aquí, solo registrar la razón.
+                    _lastFillReason = "StopLoss";
+                    return;
+                }
+
                 // Solo registrar en risk manager al confirmar fill del broker
                 if (!_positionOpen)
                     _riskManager.RegisterTrade(_activeSetupType ?? "CloudPullback");
@@ -1091,6 +1122,11 @@ namespace NinjaTrader.NinjaScript.Strategies
             }
             else if (name == "STA_ScaleIn")
             {
+                if (!isEntryFill)
+                {
+                    _lastFillReason = "StopLoss";
+                    return;
+                }
                 _positionOpen = true;
             }
         }
@@ -1105,12 +1141,19 @@ namespace NinjaTrader.NinjaScript.Strategies
             if (order == null) return;
 
             string name = order.Name ?? "";
-            bool isEntry = name == "STA_Long" || name == "STA_Short";
-            if (!isEntry) return;
+            bool nameMatches = name == "STA_Long" || name == "STA_Short";
+            if (!nameMatches) return;
 
             if (orderState == OrderState.Rejected ||
                 orderState == OrderState.Cancelled)
             {
+                // El stop protector comparte el mismo Order.Name que la entrada y se
+                // cancela automáticamente al llenarse el lado opuesto (OCO) — ignorar
+                // esos casos para no confundirlos con un reject/cancel de la entrada.
+                bool isEntryOrder = order.OrderAction == OrderAction.Buy
+                                 || order.OrderAction == OrderAction.SellShort;
+                if (!isEntryOrder) return;
+
                 _entrySubmitted = false;
                 _positionOpen = Position.MarketPosition != MarketPosition.Flat;
                 Print($"[STA] Orden de entrada {orderState}: {nativeError}");
@@ -1412,6 +1455,14 @@ namespace NinjaTrader.NinjaScript.Strategies
         [NinjaScriptProperty, Range(1, 50)]
         [Display(Name = "Período ADX", Order = 17, GroupName = "8. Entrada y calidad")]
         public int AdxPeriod { get; set; }
+
+        [NinjaScriptProperty]
+        [Display(Name = "Corte por excursión adversa", Order = 18, GroupName = "8. Entrada y calidad")]
+        public bool UseAdverseExcursionExit { get; set; }
+
+        [NinjaScriptProperty, Range(0.3, 0.95)]
+        [Display(Name = "% del stop para corte anticipado", Order = 19, GroupName = "8. Entrada y calidad")]
+        public double AdverseExcursionPct { get; set; }
 
         // ── Visualización adicional ───────────────────────────────────────
         [NinjaScriptProperty]

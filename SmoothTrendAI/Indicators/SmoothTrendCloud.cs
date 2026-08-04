@@ -4,6 +4,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.ComponentModel.DataAnnotations;
+using System.Globalization;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
@@ -73,9 +74,13 @@ namespace NinjaTrader.NinjaScript.Indicators
         private Queue<int> _oldSegmentBars;
         private const int  SEGMENT_LOOKBACK = 300;
 
-        // ─── Rastreo de niveles de entrada para limpieza automática ──────
-        private Queue<int> _oldLevelBars;
-        private const int  LEVEL_LOOKBACK = 100;
+        // ─── Historial de señales visibles (flechas + texto IA + niveles) ─
+        // Cada señal se registra como un paquete de tags; solo se conservan
+        // las MAX_VISIBLE_SIGNALS más recientes — al llegar una nueva, el
+        // paquete más viejo se borra completo, sin importar cuántas barras
+        // hayan pasado (reemplaza el criterio anterior basado en barras).
+        private readonly Queue<List<string>> _signalHistory = new Queue<List<string>>();
+        private const int MAX_VISIBLE_SIGNALS = 2;
 
         // ─── Validación IA ─────────────────────────────────────────────────
         private static readonly HttpClient _http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
@@ -93,6 +98,7 @@ namespace NinjaTrader.NinjaScript.Indicators
         // ─── Log de señales rechazadas ─────────────────────────────────────
         private string _rejectedLogPath;
         private static readonly object _logLock = new object();
+        private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 
         // ─── VWAP intradiario ─────────────────────────────────────────────
         private double   _vwapNumer;
@@ -103,6 +109,10 @@ namespace NinjaTrader.NinjaScript.Indicators
         // ─── Contador de señales por sesión ───────────────────────────────
         private int      _senalesHoy;
         private DateTime _fechaContador = DateTime.MinValue;
+
+        // ─── Filtro de régimen (rango vs tendencia) ───────────────────────
+        private ADX  _adxTrend;
+        private bool _isTrending;
 
         protected override void OnStateChange()
         {
@@ -140,6 +150,9 @@ namespace NinjaTrader.NinjaScript.Indicators
                 ShowVWAP                = true;
                 TickValue               = 2.0;
                 VWAPSessionResetHour    = 18;
+                ShowTrendRegime         = true;
+                ADXPeriod               = 14;
+                ADXMinTrend             = 15;
 
                 // Plot 0: TriggerLine (EMA rápida)
                 AddPlot(new Stroke(Brushes.DodgerBlue, 2), PlotStyle.Line, "TriggerLine");
@@ -160,11 +173,12 @@ namespace NinjaTrader.NinjaScript.Indicators
             else if (State == State.DataLoaded)
             {
                 _emaOfTrigger       = EMA(_triggerSeries, SmoothPeriod);
+                _adxTrend           = ADX(ADXPeriod);
                 _barsInCurrentColor = 0;
                 _lastColorWasUp     = true;
                 _segmentStartBar    = 0;
                 _oldSegmentBars     = new Queue<int>();
-                _oldLevelBars       = new Queue<int>();
+                _signalHistory.Clear();
                 _isRealtime         = false;
                 _vwapNumer          = 0;
                 _vwapDenom          = 0;
@@ -228,6 +242,9 @@ namespace NinjaTrader.NinjaScript.Indicators
 
             if (CurrentBar < Math.Max(TriggerPeriod, SmoothPeriod) + 1)
                 return;
+
+            // ── Régimen de mercado (rango vs tendencia, vía ADX) ──────────
+            _isTrending = CurrentBar >= ADXPeriod && _adxTrend[0] >= ADXMinTrend;
 
             // ── Reset contador diario ─────────────────────────────────────
             if (Time[0].Date != _fechaContador)
@@ -329,19 +346,22 @@ namespace NinjaTrader.NinjaScript.Indicators
                     else
                     {
                         if (_isRealtime) _senalesHoy++;
-                        Draw.ArrowUp(this, "CrUp_" + CurrentBar, true, 0,
+                        string crUpTag = "CrUp_" + CurrentBar;
+                        Draw.ArrowUp(this, crUpTag, true, 0,
                             Low[0] - TickSize * 4, Brushes.Lime);
+                        var crUpTags = new List<string> { crUpTag };
                         if (ShowEntryLevels && _isRealtime)
                         {
                             double entryP = Close[0];
                             double atrP   = CurrentBar >= 20 ? ATR(14)[0] : TickSize * 10;
                             double stopD  = Math.Max(CloudWidth * 1.5,
                                                 Math.Max(atrP * 1.3, 6 * TickSize));
-                            DibujarNiveles(true, CurrentBar, entryP,
+                            crUpTags.AddRange(DibujarNiveles(true, CurrentBar, entryP,
                                            entryP - stopD,
                                            entryP + stopD * LevelTP1Ratio,
-                                           entryP + stopD * LevelTP2Ratio);
+                                           entryP + stopD * LevelTP2Ratio));
                         }
+                        RegisterSignal(crUpTags);
                         if (EnableAlerts && _isRealtime)
                             Alert("STC_CrUp_" + CurrentBar, Priority.High,
                                   $"SmoothTrendCloud — Cruce LONG {Instrument.FullName}",
@@ -357,19 +377,22 @@ namespace NinjaTrader.NinjaScript.Indicators
                     else
                     {
                         if (_isRealtime) _senalesHoy++;
-                        Draw.ArrowDown(this, "CrDn_" + CurrentBar, true, 0,
+                        string crDnTag = "CrDn_" + CurrentBar;
+                        Draw.ArrowDown(this, crDnTag, true, 0,
                             High[0] + TickSize * 4, Brushes.Red);
+                        var crDnTags = new List<string> { crDnTag };
                         if (ShowEntryLevels && _isRealtime)
                         {
                             double entryP = Close[0];
                             double atrP   = CurrentBar >= 20 ? ATR(14)[0] : TickSize * 10;
                             double stopD  = Math.Max(CloudWidth * 1.5,
                                                 Math.Max(atrP * 1.3, 6 * TickSize));
-                            DibujarNiveles(false, CurrentBar, entryP,
+                            crDnTags.AddRange(DibujarNiveles(false, CurrentBar, entryP,
                                            entryP + stopD,
                                            entryP - stopD * LevelTP1Ratio,
-                                           entryP - stopD * LevelTP2Ratio);
+                                           entryP - stopD * LevelTP2Ratio));
                         }
+                        RegisterSignal(crDnTags);
                         if (EnableAlerts && _isRealtime)
                             Alert("STC_CrDn_" + CurrentBar, Priority.High,
                                   $"SmoothTrendCloud — Cruce SHORT {Instrument.FullName}",
@@ -446,19 +469,6 @@ namespace NinjaTrader.NinjaScript.Indicators
 
             // ── Dashboard de estado ──────────────────────────────────────────
             if (ShowDashboard) ActualizarDashboard();
-
-            // ── Limpieza de niveles de entrada con más de LEVEL_LOOKBACK barras ──
-            while (_oldLevelBars != null && _oldLevelBars.Count > 0
-                   && CurrentBar - _oldLevelBars.Peek() > LEVEL_LOOKBACK)
-            {
-                int old = _oldLevelBars.Dequeue();
-                RemoveDrawObject($"NLE_{old}");  RemoveDrawObject($"NLS_{old}");
-                RemoveDrawObject($"NLT1_{old}"); RemoveDrawObject($"NLT2_{old}");
-                RemoveDrawObject($"NTE_{old}");  RemoveDrawObject($"NTS_{old}");
-                RemoveDrawObject($"NTT1_{old}"); RemoveDrawObject($"NTT2_{old}");
-            }
-
-
         }
 
         // ─── Señal manual Tipo 2 con validación IA opcional ───────────────
@@ -477,6 +487,7 @@ namespace NinjaTrader.NinjaScript.Indicators
                 else
                     Draw.ArrowDown(this, arrowTag, false, 0, price, Brushes.Magenta);
 
+                var manualTags = new List<string> { arrowTag };
                 if (ShowEntryLevels && _isRealtime)
                 {
                     double entryP = Close[0];
@@ -485,11 +496,12 @@ namespace NinjaTrader.NinjaScript.Indicators
                         ? entryP - (Low[0]  - LevelStopBufferTicks * TickSize)
                         : (High[0] + LevelStopBufferTicks * TickSize) - entryP;
                     double stopD  = Math.Max(distV, Math.Max(atrP * 1.3, 6 * TickSize));
-                    DibujarNiveles(isLong, barNum, entryP,
+                    manualTags.AddRange(DibujarNiveles(isLong, barNum, entryP,
                                    isLong ? entryP - stopD : entryP + stopD,
                                    isLong ? entryP + stopD * LevelTP1Ratio : entryP - stopD * LevelTP1Ratio,
-                                   isLong ? entryP + stopD * LevelTP2Ratio : entryP - stopD * LevelTP2Ratio);
+                                   isLong ? entryP + stopD * LevelTP2Ratio : entryP - stopD * LevelTP2Ratio));
                 }
+                RegisterSignal(manualTags);
 
                 if (EnableAlerts && _isRealtime)
                 {
@@ -586,18 +598,20 @@ namespace NinjaTrader.NinjaScript.Indicators
                             bAgo, price + (isLong ? -tickSz * 12 : tickSz * 12),
                             isLong ? Brushes.SpringGreen : Brushes.DeepPink);
 
+                        var aiTags = new List<string> { arrowTag, textTag };
                         if (showLvls)
                         {
                             double distV = isLong
                                 ? closeP - (lowP  - stopBuff * tickSz)
                                 : (highP + stopBuff * tickSz) - closeP;
                             double stopD = Math.Max(distV, Math.Max(atrPrice * 1.3, 6 * tickSz));
-                            DibujarNiveles(isLong, barNum, closeP,
+                            aiTags.AddRange(DibujarNiveles(isLong, barNum, closeP,
                                            isLong ? closeP - stopD : closeP + stopD,
                                            isLong ? closeP + stopD * tp1Ratio : closeP - stopD * tp1Ratio,
                                            isLong ? closeP + stopD * tp2Ratio : closeP - stopD * tp2Ratio,
-                                           bAgo);
+                                           bAgo));
                         }
+                        RegisterSignal(aiTags);
 
                         if (EnableAlerts)
                             Alert($"STC_AI_{direction}_{barNum}", Priority.High,
@@ -612,6 +626,7 @@ namespace NinjaTrader.NinjaScript.Indicators
                             $"✗ {reasonCap}",
                             bAgo, price + (isLong ? -tickSz * 12 : tickSz * 12),
                             Brushes.DimGray);
+                        RegisterSignal(new List<string> { textTag });
 
                         if (logRej && !string.IsNullOrEmpty(logPath))
                         {
@@ -748,11 +763,16 @@ namespace NinjaTrader.NinjaScript.Indicators
                 ? $"VWAP : {_currentVWAP:F2}  {(Close[0] > _currentVWAP ? "▲ arriba" : "▼ abajo")}"
                 : "VWAP : calculando...";
 
+            string regimenLinea = ShowTrendRegime
+                ? $"Régimen: {(_isTrending ? "▲ Tendencia" : "▬ Rango")}  (ADX={AdxValue:F1})\n"
+                : "";
+
             string text =
                 $"── SmoothTrendCloud ──\n" +
                 $"Nube : {dir} ({_barsInCurrentColor} barras){conflu}\n" +
                 $"Señal: {_lastSignalTime}  (hoy: {_senalesHoy})\n" +
                 $"{vwapLinea}\n" +
+                regimenLinea +
                 $"IA   : {_lastAIDecision}\n" +
                 $"Filtros: {filtros}";
 
@@ -769,13 +789,14 @@ namespace NinjaTrader.NinjaScript.Indicators
         // barsAgoOffset: cuántas barras han pasado desde la barra de señal.
         // Cuando se llama desde OnBarUpdate síncronamente = 0.
         // Cuando se llama desde la cola de pendientes = CurrentBar - barNum.
-        private void DibujarNiveles(bool isLong, int barNum,
+        // Devuelve los tags dibujados para que el llamador los incluya en
+        // el paquete de RegisterSignal (ver más arriba).
+        private List<string> DibujarNiveles(bool isLong, int barNum,
                                      double entry, double stopP, double tp1P, double tp2P,
                                      int barsAgoOffset = 0)
         {
-            if (TickSize <= 0) return;
+            if (TickSize <= 0) return new List<string>();
             const int lineW = 5; // ancho en barras de las líneas horizontales
-            _oldLevelBars.Enqueue(barNum);
             double stopT = Math.Abs(entry - stopP) / TickSize;
             double r1T   = Math.Abs(tp1P  - entry) / TickSize;
             double r2T   = Math.Abs(tp2P  - entry) / TickSize;
@@ -784,22 +805,29 @@ namespace NinjaTrader.NinjaScript.Indicators
             int startB = endB + lineW;
             int textB  = endB + 1;
 
+            string tagNLE = $"NLE_{barNum}",  tagNLS  = $"NLS_{barNum}";
+            string tagNLT1 = $"NLT1_{barNum}", tagNLT2 = $"NLT2_{barNum}";
+            string tagNTE = $"NTE_{barNum}",  tagNTS  = $"NTS_{barNum}";
+            string tagNTT1 = $"NTT1_{barNum}", tagNTT2 = $"NTT2_{barNum}";
+
             // Líneas horizontales (5 barras de ancho desde la barra de señal)
-            Draw.Line(this, $"NLE_{barNum}",  startB, entry, endB, entry, Brushes.WhiteSmoke);
-            Draw.Line(this, $"NLS_{barNum}",  startB, stopP, endB, stopP, Brushes.OrangeRed);
-            Draw.Line(this, $"NLT1_{barNum}", startB, tp1P,  endB, tp1P,  Brushes.LimeGreen);
-            Draw.Line(this, $"NLT2_{barNum}", startB, tp2P,  endB, tp2P,  Brushes.SpringGreen);
+            Draw.Line(this, tagNLE,  startB, entry, endB, entry, Brushes.WhiteSmoke);
+            Draw.Line(this, tagNLS,  startB, stopP, endB, stopP, Brushes.OrangeRed);
+            Draw.Line(this, tagNLT1, startB, tp1P,  endB, tp1P,  Brushes.LimeGreen);
+            Draw.Line(this, tagNLT2, startB, tp2P,  endB, tp2P,  Brushes.SpringGreen);
 
             // Etiquetas de precio en cada nivel
-            Draw.Text(this, $"NTE_{barNum}",  $"ENTRADA  {entry:F2}", textB, entry, Brushes.WhiteSmoke);
+            Draw.Text(this, tagNTE,  $"ENTRADA  {entry:F2}", textB, entry, Brushes.WhiteSmoke);
             double riskDollars = stopT * TickValue;
-            Draw.Text(this, $"NTS_{barNum}",
+            Draw.Text(this, tagNTS,
                       $"STOP  {stopP:F2}  (-{stopT:F0}t / ${riskDollars:F0})",
                       textB, stopP, Brushes.OrangeRed);
-            Draw.Text(this, $"NTT1_{barNum}", $"TP1  {tp1P:F2}  (+{r1T:F0}t / 1R)",
+            Draw.Text(this, tagNTT1, $"TP1  {tp1P:F2}  (+{r1T:F0}t / 1R)",
                       textB, tp1P,  Brushes.LimeGreen);
-            Draw.Text(this, $"NTT2_{barNum}", $"TP2  {tp2P:F2}  (+{r2T:F0}t / 2R)",
+            Draw.Text(this, tagNTT2, $"TP2  {tp2P:F2}  (+{r2T:F0}t / 2R)",
                       textB, tp2P,  Brushes.SpringGreen);
+
+            return new List<string> { tagNLE, tagNLS, tagNLT1, tagNLT2, tagNTE, tagNTS, tagNTT1, tagNTT2 };
         }
 
         // ─── Ventanas de horario de calidad (hora local del chart) ────────
@@ -828,12 +856,24 @@ namespace NinjaTrader.NinjaScript.Indicators
                     $"{Time[0]:yyyy-MM-dd HH:mm:ss}," +
                     $"{Instrument?.FullName ?? "—"}," +
                     $"{direction},{setupType},{reason}," +
-                    $"{_barsInCurrentColor},{cwT:F1},{rsi:F1},{ses}," +
+                    $"{_barsInCurrentColor},{cwT.ToString("F1", Inv)},{rsi.ToString("F1", Inv)},{ses}," +
                     $"\"{detail.Replace("\"", "'")}\"\n";
                 lock (_logLock)
                     System.IO.File.AppendAllText(_rejectedLogPath, line);
             }
             catch { }
+        }
+
+        // ─── Registrar una señal y podar las más viejas ────────────────────
+        // Recibe todos los tags dibujados para una señal (flecha, texto IA,
+        // niveles de entrada) como un solo paquete; al superar
+        // MAX_VISIBLE_SIGNALS, el paquete más viejo se borra completo.
+        private void RegisterSignal(List<string> tags)
+        {
+            _signalHistory.Enqueue(tags);
+            while (_signalHistory.Count > MAX_VISIBLE_SIGNALS)
+                foreach (var tag in _signalHistory.Dequeue())
+                    RemoveDrawObject(tag);
         }
 
         // ─── Reconstruir brushes con la opacidad actual ────────────────────
@@ -869,6 +909,8 @@ namespace NinjaTrader.NinjaScript.Indicators
         public double CloudWidth            => Math.Abs(TriggerValue - SmoothValue);
         public string CurrentCloudColor     => _lastColorWasUp ? "Up" : "Down";
         public int    BarsInCurrentColor    => _barsInCurrentColor;
+        public bool   IsTrending            => _isTrending;
+        public double AdxValue              => _adxTrend != null && _adxTrend.IsValidDataPoint(0) ? _adxTrend[0] : 0;
 
         // ─── Parámetros editables ──────────────────────────────────────────
         [NinjaScriptProperty]
@@ -1045,5 +1087,24 @@ namespace NinjaTrader.NinjaScript.Indicators
         [Browsable(false)]
         [XmlIgnore]
         public Series<double> VWAPLine => Values[2];
+
+        // ─── Grupo 6. Filtro de Tendencia (sin [NinjaScriptProperty] — no altera el factory) ──
+
+        [Display(Name = "Mostrar régimen (rango/tendencia)",
+                 Description = "Agrega al dashboard si el mercado está en tendencia o en rango, según ADX",
+                 Order = 1, GroupName = "6. Filtro de Tendencia")]
+        public bool ShowTrendRegime { get; set; }
+
+        [Range(1, 50)]
+        [Display(Name = "Período ADX",
+                 Description = "Período del ADX usado para clasificar el régimen de mercado",
+                 Order = 2, GroupName = "6. Filtro de Tendencia")]
+        public int ADXPeriod { get; set; }
+
+        [Range(1, 100)]
+        [Display(Name = "Umbral ADX (mín. para tendencia)",
+                 Description = "Por debajo de este valor se considera mercado en rango",
+                 Order = 3, GroupName = "6. Filtro de Tendencia")]
+        public int ADXMinTrend { get; set; }
     }
 }

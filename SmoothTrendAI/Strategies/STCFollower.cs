@@ -55,6 +55,12 @@ namespace NinjaTrader.NinjaScript.Strategies
         private double   _lastExitPrice   = 0;
         private ADX      _adx;
 
+        // Atribución de salida: qué bracket causó el último fill de cierre
+        private bool   _tp1Hit;
+        private bool   _tp2Hit;
+        private bool   _tp3Hit;
+        private string _lastFillReason;
+
         // Tiempo en posición
         private int _entryBar = -1;
 
@@ -207,7 +213,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 _cloudUpBrush.Freeze();
                 _cloudDownBrush.Freeze();
 
-                _journal.Open(Instrument.FullName, Account?.Name);
+                _journal.Open(Instrument.FullName, Account?.Name, "STCFollower");
                 _adx = ADX(ADXPeriod);
             }
             else if (State == State.Realtime)
@@ -256,7 +262,7 @@ namespace NinjaTrader.NinjaScript.Strategies
             // ── Detectar cierre por broker (stop o TP llenó) ─────────────────
             if (_positionOpen && Position.MarketPosition == MarketPosition.Flat)
             {
-                FinalizarPosicion("BrokerExit");
+                FinalizarPosicion(_lastFillReason ?? "BrokerExit");
                 return;
             }
             if (_entrySubmitted && !_positionOpen) return;   // esperando fill
@@ -558,6 +564,10 @@ namespace NinjaTrader.NinjaScript.Strategies
             _activeTarget3      = target3Price;
             _breakEvenTriggered = false;
             _lastExitPrice      = 0;
+            _tp1Hit             = false;
+            _tp2Hit             = false;
+            _tp3Hit             = false;
+            _lastFillReason     = null;
             _entryBar           = CurrentBar;
 
             _activeRecord = new STATradeRecord
@@ -714,6 +724,9 @@ namespace NinjaTrader.NinjaScript.Strategies
                 _activeRecord.PnlTicks      = pnlTicks;
                 _activeRecord.PnlUsd        = pnlUsd;
                 _activeRecord.ExitReason    = razon;
+                _activeRecord.Tp1Hit        = _tp1Hit;
+                _activeRecord.Tp2Hit        = _tp2Hit;
+                _activeRecord.Tp3Hit        = _tp3Hit;
                 _journal.LogComplete(_activeRecord);
             }
 
@@ -735,6 +748,7 @@ namespace NinjaTrader.NinjaScript.Strategies
             _activeRecord       = null;
             _activeDirection    = "";
             _breakEvenTriggered = false;
+            _lastFillReason     = null;
             _lastSetupBar       = CurrentBar;  // cooldown reiniciado en salida para evitar reversión inmediata
         }
 
@@ -755,9 +769,23 @@ namespace NinjaTrader.NinjaScript.Strategies
                  execution.Order.OrderState != OrderState.PartFilled)) return;
 
             string name = execution.Order.Name ?? "";
-            if (name == "STC_TP1_Long" || name == "STC_TP1_Short" ||
-                name == "STC_TP2_Long" || name == "STC_TP2_Short" ||
-                name == "STC_TP3_Long" || name == "STC_TP3_Short")
+            bool   isSlotName = name == "STC_TP1_Long" || name == "STC_TP1_Short" ||
+                                 name == "STC_TP2_Long" || name == "STC_TP2_Short" ||
+                                 name == "STC_TP3_Long" || name == "STC_TP3_Short";
+
+            if (!isSlotName)
+            {
+                // Salida explícita vía CerrarPosicion (nombre "STC_Salida_*") — la razón
+                // ya la fija esa función directamente, aquí solo se registra el precio.
+                _lastExitPrice = price;
+                return;
+            }
+
+            bool isLong       = _activeDirection == "LONG";
+            bool isEntryFill  = (isLong  && execution.Order.OrderAction == OrderAction.Buy)
+                              || (!isLong && execution.Order.OrderAction == OrderAction.SellShort);
+
+            if (isEntryFill)
             {
                 // Solo registrar el trade al confirmar fill del broker
                 if (!_positionOpen)
@@ -767,11 +795,23 @@ namespace NinjaTrader.NinjaScript.Strategies
                 _entrySubmitted   = true;
                 _activeEntryPrice = price;
                 if (_activeRecord != null) _activeRecord.EntryPrice = price;
+                return;
             }
-            else
+
+            // Fill de cierre de un slot: mismo nombre que la entrada (NT8 reutiliza el
+            // Order.Name entre la orden de entrada y sus brackets), pero OrderAction ya
+            // no es de apertura. Distinguir stop de target por OrderType.
+            _lastExitPrice = price;
+            bool isStop = execution.Order.OrderType == OrderType.StopMarket
+                       || execution.Order.OrderType == OrderType.StopLimit;
+
+            if (isStop)
             {
-                _lastExitPrice = price;
+                _lastFillReason = "StopLoss";
             }
+            else if (name.Contains("TP1")) { _tp1Hit = true; _lastFillReason = "TP1"; }
+            else if (name.Contains("TP2")) { _tp2Hit = true; _lastFillReason = "TP2"; }
+            else if (name.Contains("TP3")) { _tp3Hit = true; _lastFillReason = "TP3"; }
         }
 
         protected override void OnOrderUpdate(Order order, double limitPrice,
@@ -1053,12 +1093,12 @@ namespace NinjaTrader.NinjaScript.Strategies
         [Display(Name = "Filtro tasa de barras (mercado muerto/caótico)", Order = 9, GroupName = "8. Entrada y calidad")]
         public bool UseBarRateFilter { get; set; }
 
-        [NinjaScriptProperty, Range(1, 30)]
+        [NinjaScriptProperty, Range(1, 60)]
         [Display(Name = "Barras/hora mínimas", Order = 10, GroupName = "8. Entrada y calidad",
                  Description = "Por debajo = mercado muerto. No opera.")]
         public int MinBarsPerHour { get; set; }
 
-        [NinjaScriptProperty, Range(10, 200)]
+        [NinjaScriptProperty, Range(10, 700)]
         [Display(Name = "Barras/hora máximas", Order = 11, GroupName = "8. Entrada y calidad",
                  Description = "Por encima = mercado caótico. No opera.")]
         public int MaxBarsPerHour { get; set; }
