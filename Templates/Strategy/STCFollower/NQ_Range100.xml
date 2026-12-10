@@ -190,11 +190,11 @@
       <Parameter>
         <EnumValuesSerializable />
         <Increment>1</Increment>
-        <Max xsi:type="xsd:int">1</Max>
-        <Min xsi:type="xsd:int">1</Min>
+        <Max xsi:type="xsd:int">0</Max>
+        <Min xsi:type="xsd:int">0</Min>
         <Name>ContratoTP2</Name>
         <ParameterTypeSerializable>System.Int32, mscorlib, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</ParameterTypeSerializable>
-        <ValueSerializable>1</ValueSerializable>
+        <ValueSerializable>0</ValueSerializable>
       </Parameter>
       <Parameter>
         <EnumValuesSerializable />
@@ -203,7 +203,7 @@
         <Min xsi:type="xsd:int">0</Min>
         <Name>ContratoTP3</Name>
         <ParameterTypeSerializable>System.Int32, mscorlib, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</ParameterTypeSerializable>
-        <ValueSerializable>1</ValueSerializable>
+        <ValueSerializable>0</ValueSerializable>
       </Parameter>
       <Parameter>
         <EnumValuesSerializable />
@@ -574,8 +574,8 @@
       <UseFixedContracts>true</UseFixedContracts>
       <FixedContracts>2</FixedContracts>
       <ContratoTP1>1</ContratoTP1>
-      <ContratoTP2>1</ContratoTP2>
-      <ContratoTP3>1</ContratoTP3>
+      <ContratoTP2>0</ContratoTP2>
+      <ContratoTP3>0</ContratoTP3>
       <UseBreakEven>true</UseBreakEven>
       <BreakEvenPoints>0</BreakEvenPoints>
       <BreakEvenLockTicks>4</BreakEvenLockTicks>

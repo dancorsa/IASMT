@@ -261,7 +261,9 @@ namespace NinjaTrader.NinjaScript.Strategies
                                           false,                                     // ShowEntryLevels
                                           3,                                         // LevelStopBufferTicks
                                           2.0,                                       // LevelTP1Ratio
-                                          4.0);                                      // LevelTP2Ratio
+                                          4.0,                                       // LevelTP2Ratio
+                                          AdxPeriod,                                 // ADXPeriod (SmoothTrendAI no tiene un ADXMinTrend equivalente)
+                                          15);                                       // ADXMinTrend (default del indicador, sin filtro propio que sincronizar)
 
                 // Filtros
                 _dailyFilter = new STADailyContextFilter();

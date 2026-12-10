@@ -54,12 +54,19 @@ namespace NinjaTrader.NinjaScript.Strategies
         private int      _lastSetupBar    = -999;
         private double   _lastExitPrice   = 0;
         private ADX      _adx;
+        private STCMarketFilter _mkt;   // rango / volatilidad / extensión respecto a la nube
 
         // Atribución de salida: qué bracket causó el último fill de cierre
         private bool   _tp1Hit;
         private bool   _tp2Hit;
         private bool   _tp3Hit;
         private string _lastFillReason;
+
+        // Contratos efectivos por slot (recortados una vez al iniciar si
+        // ContratoTP1+TP2+TP3 excede MaxContracts) — ver State.DataLoaded
+        private int _effTp1Qty;
+        private int _effTp2Qty;
+        private int _effTp3Qty;
 
         // Tiempo en posición
         private int _entryBar = -1;
@@ -144,6 +151,19 @@ namespace NinjaTrader.NinjaScript.Strategies
                 ADXPeriod         = 14;
                 ADXMinTrend       = 15;     // MNQ Range100: H-L constante aplana ADX → umbral 15
 
+                // Condiciones de mercado (ver STCMarketFilter)
+                // Validación 2026-12-10 (MNQ jun–dic, 321 trades reales + 2047 señales
+                // simuladas): rango y volatilidad NO mejoraron resultados (lo bloqueado
+                // rendía igual o mejor) → apagados por defecto. Solo la extensión mostró
+                // una mejora consistente (débil) con umbral ~0.5–0.75 ATR.
+                UseRangeFilter      = false;
+                ChopMax             = 61.8;  // Choppiness(14) > 61.8 = rango
+                MaxCloudFlips       = 3;     // >3 cambios de color de nube en 30 barras = whipsaw
+                UseVolatilityFilter = false;
+                VolSpikeMax         = 3.0;   // ATR5/ATR50 o velocidad de barras 5/50 > 3× = spike
+                UseExtensionFilter  = true;
+                MaxExtensionATR     = 0.75;  // cierre a >0.75 ATR del borde de la nube = extendido
+
                 // Cooldown: evitar doble entrada en el mismo pullback
                 SetupCooldownBars = 3;
 
@@ -206,7 +226,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                     10, Brushes.Cyan, Brushes.Orange,
                     false, false, false, "Claude", "", 0.60,
                     false, false, false, false, false, false,
-                    3, 2.0, 4.0);
+                    3, 2.0, 4.0, ADXPeriod, ADXMinTrend);
 
                 _cloudUpBrush   = new SolidColorBrush(Color.FromArgb(28, 0, 180, 255));
                 _cloudDownBrush = new SolidColorBrush(Color.FromArgb(28, 255, 120, 0));
@@ -215,6 +235,41 @@ namespace NinjaTrader.NinjaScript.Strategies
 
                 _journal.Open(Instrument.FullName, Account?.Name, "STCFollower");
                 _adx = ADX(ADXPeriod);
+                _mkt = new STCMarketFilter
+                {
+                    UseChop         = UseRangeFilter,
+                    ChopMax         = ChopMax,
+                    UseFlips        = UseRangeFilter,
+                    MaxFlips        = MaxCloudFlips,
+                    UseVolSpike     = UseVolatilityFilter,
+                    VolSpikeMax     = VolSpikeMax,
+                    UseExtension    = UseExtensionFilter,
+                    MaxExtensionATR = MaxExtensionATR
+                };
+
+                // ── Tope de contratos: ContratoTP1+TP2+TP3 nunca debe superar
+                // MaxContracts, sin importar qué se configure en los 3 campos.
+                // Se calcula una sola vez al iniciar; recorta primero TP3, luego
+                // TP2, dejando TP1 con mínimo 1 (prioriza el objetivo más cercano).
+                if (UseFixedContracts)
+                {
+                    _effTp1Qty = Math.Max(1, ContratoTP1);
+                    _effTp2Qty = Math.Max(0, ContratoTP2);
+                    _effTp3Qty = Math.Max(0, ContratoTP3);
+
+                    int totalConfigurado = _effTp1Qty + _effTp2Qty + _effTp3Qty;
+                    if (totalConfigurado > MaxContracts)
+                    {
+                        int exceso = totalConfigurado - MaxContracts;
+                        int recorte = Math.Min(_effTp3Qty, exceso); _effTp3Qty -= recorte; exceso -= recorte;
+                        recorte = Math.Min(_effTp2Qty, exceso); _effTp2Qty -= recorte; exceso -= recorte;
+                        recorte = Math.Min(_effTp1Qty - 1, exceso); _effTp1Qty -= recorte; exceso -= recorte;
+
+                        Print($"[STCFollower] ⚠ Contratos configurados (TP1={ContratoTP1}+TP2={ContratoTP2}+TP3={ContratoTP3}={totalConfigurado}) " +
+                              $"superan MaxContracts={MaxContracts}. Entrando con TP1={_effTp1Qty} TP2={_effTp2Qty} TP3={_effTp3Qty} " +
+                              $"(total={_effTp1Qty + _effTp2Qty + _effTp3Qty}) — ajusta el template para que coincida.");
+                    }
+                }
             }
             else if (State == State.Realtime)
             {
@@ -254,6 +309,11 @@ namespace NinjaTrader.NinjaScript.Strategies
                 Values[1][0]   = _cloud.SmoothValue;
                 BackBrushes[0] = _cloud.CurrentCloudColor == "Up" ? _cloudUpBrush : _cloudDownBrush;
             }
+
+            // ── Condiciones de mercado: actualizar en TODAS las barras (también
+            // históricas) para que los buffers estén calientes al pasar a realtime.
+            if (_cloud != null && _cloud.TriggerValue > 0)
+                _mkt.Update(Time[0], High[0], Low[0], Close[0], _cloud.TriggerValue, _cloud.SmoothValue);
 
             // ── Tablero de condiciones ────────────────────────────────────────
             if (ShowDashboard && _cloud != null && _adx != null)
@@ -385,6 +445,15 @@ namespace NinjaTrader.NinjaScript.Strategies
                 return;
             }
 
+            // ── Filtro de mercado: rango, volatilidad extrema, precio extendido ──
+            string razonMkt;
+            if (!_mkt.Permite(direction == "LONG", out razonMkt))
+            {
+                _dashSignalStatus = $"⚠ {razonMkt}";
+                Print($"[STC-DIAG] BLOQUEADO Mercado: {direction} {setupType} {razonMkt}");
+                return;
+            }
+
             // ── Filtro tasa de barras ─────────────────────────────────────────
             if (UseBarRateFilter)
             {
@@ -489,9 +558,9 @@ namespace NinjaTrader.NinjaScript.Strategies
 
             if (UseFixedContracts)
             {
-                tp1Qty = Math.Max(1, ContratoTP1);
-                tp2Qty = Math.Max(0, ContratoTP2);
-                tp3Qty = Math.Max(0, ContratoTP3);
+                tp1Qty = _effTp1Qty;
+                tp2Qty = _effTp2Qty;
+                tp3Qty = _effTp3Qty;
             }
             else
             {
@@ -870,6 +939,11 @@ namespace NinjaTrader.NinjaScript.Strategies
                 ? $"{(adxOk ? V : X)}  {adxVal:F1}  (mín {ADXMinTrend})"
                 : $"{NA}  desactivado";
 
+            // Condiciones de mercado
+            string mktStr = (UseRangeFilter || UseVolatilityFilter || UseExtensionFilter)
+                ? $"{(_mkt.IsRange || _mkt.IsVolatile ? X : V)}  {_mkt.Resumen()}"
+                : $"{NA}  desactivado";
+
             // Cooldown
             int    barsDesdeLast = CurrentBar - _lastSetupBar;
             bool   coolOk        = SetupCooldownBars == 0 || barsDesdeLast >= SetupCooldownBars;
@@ -897,6 +971,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 "─────────────────────────────────────────\n" +
                 $" Horario : {timeStr}\n"                     +
                 $" ADX     : {adxStr}\n"                      +
+                $" Mercado : {mktStr}\n"                      +
                 $" Cooldown: {coolStr}\n"                     +
                 $" Riesgo  : {riskStr}\n"                     +
                 "─────────────────────────────────────────\n" +
@@ -1151,6 +1226,42 @@ namespace NinjaTrader.NinjaScript.Strategies
                  Order = 7, GroupName = "6. Sesión",
                  Description = "ADX < este valor = mercado sin tendencia definida. Recomendado: 20–25.")]
         public int ADXMinTrend { get; set; }
+
+        // 9. Condiciones de mercado
+        [NinjaScriptProperty]
+        [Display(Name = "Filtro de rango (Choppiness + whipsaw de nube)", Order = 1, GroupName = "9. Condiciones de mercado",
+                 Description = "No opera si el Choppiness Index(14) supera el máximo o la nube cambió de color demasiadas veces en las últimas 30 barras.")]
+        public bool UseRangeFilter { get; set; }
+
+        [NinjaScriptProperty, Range(40.0, 100.0)]
+        [Display(Name = "Choppiness máximo", Order = 2, GroupName = "9. Condiciones de mercado",
+                 Description = "Por encima = rango. Clásico 61.8; subir a 65–70 si bloquea demasiado.")]
+        public double ChopMax { get; set; }
+
+        [NinjaScriptProperty, Range(1, 30)]
+        [Display(Name = "Cambios de nube máx. (30 barras)", Order = 3, GroupName = "9. Condiciones de mercado",
+                 Description = "Más cambios de color que este valor en las últimas 30 barras = whipsaw.")]
+        public int MaxCloudFlips { get; set; }
+
+        [NinjaScriptProperty]
+        [Display(Name = "Filtro de volatilidad extrema", Order = 4, GroupName = "9. Condiciones de mercado",
+                 Description = "No opera durante spikes: ATR(5)/ATR(50) o velocidad de formación de barras 5 vs 50 (barras Range).")]
+        public bool UseVolatilityFilter { get; set; }
+
+        [NinjaScriptProperty, Range(1.2, 20.0)]
+        [Display(Name = "Ratio máximo de volatilidad", Order = 5, GroupName = "9. Condiciones de mercado",
+                 Description = "Ej: 3.0 = bloquear si las últimas 5 barras son 3× más amplias o 3× más rápidas que el promedio de 50.")]
+        public double VolSpikeMax { get; set; }
+
+        [NinjaScriptProperty]
+        [Display(Name = "Filtro precio alejado de la nube", Order = 6, GroupName = "9. Condiciones de mercado",
+                 Description = "No opera si el cierre está demasiado lejos del borde de la nube en la dirección de la señal.")]
+        public bool UseExtensionFilter { get; set; }
+
+        [NinjaScriptProperty, Range(0.1, 20.0)]
+        [Display(Name = "Extensión máxima (× ATR)", Order = 7, GroupName = "9. Condiciones de mercado",
+                 Description = "Distancia cierre ↔ borde de la nube en múltiplos del ATR(50). En Range bars 1 ATR ≈ 1 barra.")]
+        public double MaxExtensionATR { get; set; }
 
         // 7. Visualización
         [NinjaScriptProperty]

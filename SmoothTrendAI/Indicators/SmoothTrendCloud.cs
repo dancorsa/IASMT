@@ -114,6 +114,9 @@ namespace NinjaTrader.NinjaScript.Indicators
         private ADX  _adxTrend;
         private bool _isTrending;
 
+        // ─── Filtro de condiciones de mercado (rango / volatilidad / extensión)
+        private STCMarketFilter _mktFilter;
+
         protected override void OnStateChange()
         {
             if (State == State.SetDefaults)
@@ -153,6 +156,8 @@ namespace NinjaTrader.NinjaScript.Indicators
                 ShowTrendRegime         = true;
                 ADXPeriod               = 14;
                 ADXMinTrend             = 15;
+                UseMarketFilter         = true;
+                MktMaxExtensionATR      = 0.75;
 
                 // Plot 0: TriggerLine (EMA rápida)
                 AddPlot(new Stroke(Brushes.DodgerBlue, 2), PlotStyle.Line, "TriggerLine");
@@ -174,6 +179,15 @@ namespace NinjaTrader.NinjaScript.Indicators
             {
                 _emaOfTrigger       = EMA(_triggerSeries, SmoothPeriod);
                 _adxTrend           = ADX(ADXPeriod);
+                _mktFilter          = new STCMarketFilter
+                {
+                    // Validación 2026-12-10: rango y volatilidad no mejoraron resultados
+                    // en MNQ → solo se filtra por precio alejado de la nube.
+                    UseChop         = false,
+                    UseFlips        = false,
+                    UseVolSpike     = false,
+                    MaxExtensionATR = MktMaxExtensionATR
+                };
                 _barsInCurrentColor = 0;
                 _lastColorWasUp     = true;
                 _segmentStartBar    = 0;
@@ -285,6 +299,9 @@ namespace NinjaTrader.NinjaScript.Indicators
             TriggerLine[0]     = triggerVal;
             SmoothTrendLine[0] = smoothVal;
 
+            // ── Condiciones de mercado (rango / volatilidad / extensión) ──
+            _mktFilter.Update(Time[0], High[0], Low[0], Close[0], triggerVal, smoothVal);
+
             // ── Color de la nube y conteo de barras consecutivas ──────────
             bool cloudIsUp = triggerVal > smoothVal;
 
@@ -343,7 +360,7 @@ namespace NinjaTrader.NinjaScript.Indicators
                     if (!horarioOkT1)
                         LogRechazada("LONG", "TrendStart", "Horario",
                                      $"hora={Time[0]:HH:mm}");
-                    else
+                    else if (!MercadoBloquea("LONG", "TrendStart"))
                     {
                         if (_isRealtime) _senalesHoy++;
                         string crUpTag = "CrUp_" + CurrentBar;
@@ -374,7 +391,7 @@ namespace NinjaTrader.NinjaScript.Indicators
                     if (!horarioOkT1)
                         LogRechazada("SHORT", "TrendStart", "Horario",
                                      $"hora={Time[0]:HH:mm}");
-                    else
+                    else if (!MercadoBloquea("SHORT", "TrendStart"))
                     {
                         if (_isRealtime) _senalesHoy++;
                         string crDnTag = "CrDn_" + CurrentBar;
@@ -440,7 +457,7 @@ namespace NinjaTrader.NinjaScript.Indicators
                     if (!horarioOk)
                         LogRechazada("LONG", "CloudPullback", "Horario",
                                      $"hora={Time[0]:HH:mm}");
-                    else
+                    else if (!MercadoBloquea("LONG", "CloudPullback"))
                     {
                         bool m15Ok = _idxM15 < 0 || !UseM15Confluence || _m15CloudIsUp;
                         if (m15Ok)
@@ -455,7 +472,7 @@ namespace NinjaTrader.NinjaScript.Indicators
                     if (!horarioOk)
                         LogRechazada("SHORT", "CloudPullback", "Horario",
                                      $"hora={Time[0]:HH:mm}");
-                    else
+                    else if (!MercadoBloquea("SHORT", "CloudPullback"))
                     {
                         bool m15Ok = _idxM15 < 0 || !UseM15Confluence || !_m15CloudIsUp;
                         if (m15Ok)
@@ -469,6 +486,16 @@ namespace NinjaTrader.NinjaScript.Indicators
 
             // ── Dashboard de estado ──────────────────────────────────────────
             if (ShowDashboard) ActualizarDashboard();
+        }
+
+        // ─── Filtro de mercado: true = señal bloqueada (y registrada) ──────
+        private bool MercadoBloquea(string direction, string setupType)
+        {
+            if (!UseMarketFilter || _mktFilter == null) return false;
+            string razon;
+            if (_mktFilter.Permite(direction == "LONG", out razon)) return false;
+            LogRechazada(direction, setupType, razon.Split(' ')[0], razon);
+            return true;
         }
 
         // ─── Señal manual Tipo 2 con validación IA opcional ───────────────
@@ -773,6 +800,7 @@ namespace NinjaTrader.NinjaScript.Indicators
                 $"Señal: {_lastSignalTime}  (hoy: {_senalesHoy})\n" +
                 $"{vwapLinea}\n" +
                 regimenLinea +
+                (UseMarketFilter && _mktFilter != null ? $"Mercado: {_mktFilter.Resumen()}\n" : "") +
                 $"IA   : {_lastAIDecision}\n" +
                 $"Filtros: {filtros}";
 
@@ -1083,24 +1111,46 @@ namespace NinjaTrader.NinjaScript.Indicators
                  Order = 3, GroupName = "5. VWAP y Sesión")]
         public int VWAPSessionResetHour { get; set; }
 
+        // ─── Grupo 7. Filtro de Mercado (sin [NinjaScriptProperty] — no altera el factory) ──
+        // Solo afecta las flechas/alertas del indicador. STCFollower aplica su
+        // propio filtro (mismos cálculos, parámetros de la estrategia).
+
+        [Display(Name = "Filtrar precio alejado de la nube",
+                 Description = "No dibuja flechas cuando el cierre está demasiado lejos del borde de la nube en la dirección de la señal",
+                 Order = 1, GroupName = "7. Filtro de Mercado")]
+        public bool UseMarketFilter { get; set; }
+
+        [Range(0.1, 20.0)]
+        [Display(Name = "Extensión máx. desde la nube (× ATR)",
+                 Description = "Distancia del cierre al borde de la nube, en múltiplos del ATR(50). Por encima = precio demasiado alejado",
+                 Order = 2, GroupName = "7. Filtro de Mercado")]
+        public double MktMaxExtensionATR { get; set; }
+
         // ─── Accessor del plot VWAP ────────────────────────────────────────
         [Browsable(false)]
         [XmlIgnore]
         public Series<double> VWAPLine => Values[2];
 
-        // ─── Grupo 6. Filtro de Tendencia (sin [NinjaScriptProperty] — no altera el factory) ──
+        // ─── Grupo 6. Filtro de Tendencia ──────────────────────────────────
+        // ADXPeriod/ADXMinTrend SÍ son [NinjaScriptProperty]: el host (STCFollower)
+        // los pasa por el factory para que el régimen mostrado en el dashboard
+        // del indicador coincida con el umbral real que usa el filtro de entrada,
+        // en vez de quedarse fijo en el default sin importar cómo se calibre
+        // la estrategia por instrumento.
 
         [Display(Name = "Mostrar régimen (rango/tendencia)",
                  Description = "Agrega al dashboard si el mercado está en tendencia o en rango, según ADX",
                  Order = 1, GroupName = "6. Filtro de Tendencia")]
         public bool ShowTrendRegime { get; set; }
 
+        [NinjaScriptProperty]
         [Range(1, 50)]
         [Display(Name = "Período ADX",
                  Description = "Período del ADX usado para clasificar el régimen de mercado",
                  Order = 2, GroupName = "6. Filtro de Tendencia")]
         public int ADXPeriod { get; set; }
 
+        [NinjaScriptProperty]
         [Range(1, 100)]
         [Display(Name = "Umbral ADX (mín. para tendencia)",
                  Description = "Por debajo de este valor se considera mercado en rango",

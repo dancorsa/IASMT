@@ -181,11 +181,11 @@
       <Parameter>
         <EnumValuesSerializable />
         <Increment>1</Increment>
-        <Max xsi:type="xsd:int">2</Max>
-        <Min xsi:type="xsd:int">2</Min>
+        <Max xsi:type="xsd:int">1</Max>
+        <Min xsi:type="xsd:int">1</Min>
         <Name>ContratoTP1</Name>
         <ParameterTypeSerializable>System.Int32, mscorlib, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</ParameterTypeSerializable>
-        <ValueSerializable>2</ValueSerializable>
+        <ValueSerializable>1</ValueSerializable>
       </Parameter>
       <Parameter>
         <EnumValuesSerializable />
@@ -573,7 +573,7 @@
       <TP3Ratio>3</TP3Ratio>
       <UseFixedContracts>true</UseFixedContracts>
       <FixedContracts>3</FixedContracts>
-      <ContratoTP1>2</ContratoTP1>
+      <ContratoTP1>1</ContratoTP1>
       <ContratoTP2>1</ContratoTP2>
       <ContratoTP3>1</ContratoTP3>
       <UseBreakEven>true</UseBreakEven>
