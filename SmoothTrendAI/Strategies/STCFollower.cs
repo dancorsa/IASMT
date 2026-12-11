@@ -68,6 +68,12 @@ namespace NinjaTrader.NinjaScript.Strategies
         private int _effTp2Qty;
         private int _effTp3Qty;
 
+        // Contratos realmente enviados por slot en el trade activo (para no
+        // enviar salidas a slots que no se abrieron: modo 1 o 2 contratos)
+        private int _actTp1Qty;
+        private int _actTp2Qty;
+        private int _actTp3Qty;
+
         // Tiempo en posición
         private int _entryBar = -1;
 
@@ -622,6 +628,9 @@ namespace NinjaTrader.NinjaScript.Strategies
                 else            { if (isLong) EnterLong       (tp3Qty, n3);            else EnterShort      (tp3Qty, n3);            }
             }
 
+            _actTp1Qty          = tp1Qty;
+            _actTp2Qty          = tp2Qty;
+            _actTp3Qty          = tp3Qty;
             _entrySubmitted     = true;
             _positionOpen       = false;
             _activeDirection    = direction;
@@ -737,8 +746,8 @@ namespace NinjaTrader.NinjaScript.Strategies
                         _activeStopPrice = bePrice;
                         if (BreakEvenPoints > 0)
                             SetStopLoss(n1, CalculationMode.Price, bePrice, false);
-                        SetStopLoss(n2, CalculationMode.Price, bePrice, false);
-                        SetStopLoss(n3, CalculationMode.Price, bePrice, false);
+                        if (_actTp2Qty > 0) SetStopLoss(n2, CalculationMode.Price, bePrice, false);
+                        if (_actTp3Qty > 0) SetStopLoss(n3, CalculationMode.Price, bePrice, false);
                         string modo = BreakEvenPoints <= 0 ? "TP1" : $"{BreakEvenPoints}pts";
                         Print($"[STCFollower] BE activado ({modo}) — stop→{bePrice:F2}");
                     }
@@ -755,18 +764,20 @@ namespace NinjaTrader.NinjaScript.Strategies
             string n3      = isLong ? "STC_TP3_Long"  : "STC_TP3_Short";
             string exitSig = "STC_Salida_" + razon;
 
-            // Salir de cada slot explícitamente para garantizar la cancelación de sus brackets
+            // Salir de cada slot abierto explícitamente para garantizar la cancelación
+            // de sus brackets. Los slots con 0 contratos (modo 1 o 2 contratos)
+            // nunca se enviaron: no se les manda salida.
             if (isLong)
             {
-                ExitLong(0, exitSig, n1);
-                ExitLong(0, exitSig, n2);
-                ExitLong(0, exitSig, n3);
+                if (_actTp1Qty > 0) ExitLong(0, exitSig, n1);
+                if (_actTp2Qty > 0) ExitLong(0, exitSig, n2);
+                if (_actTp3Qty > 0) ExitLong(0, exitSig, n3);
             }
             else
             {
-                ExitShort(0, exitSig, n1);
-                ExitShort(0, exitSig, n2);
-                ExitShort(0, exitSig, n3);
+                if (_actTp1Qty > 0) ExitShort(0, exitSig, n1);
+                if (_actTp2Qty > 0) ExitShort(0, exitSig, n2);
+                if (_actTp3Qty > 0) ExitShort(0, exitSig, n3);
             }
 
             FinalizarPosicion(razon);
@@ -1078,14 +1089,14 @@ namespace NinjaTrader.NinjaScript.Strategies
                  Description = "Contratos que salen en el primer objetivo. Solo aplica con 'Usar contratos fijos' activo.")]
         public int ContratoTP1 { get; set; }
 
-        [NinjaScriptProperty, Range(1, 20)]
+        [NinjaScriptProperty, Range(0, 20)]
         [Display(Name = "Contratos en TP2", Order = 14, GroupName = "3. Riesgo",
-                 Description = "Contratos que salen en el segundo objetivo.")]
+                 Description = "Contratos que salen en el segundo objetivo. 0 = sin slot TP2 (operar con 1 contrato).")]
         public int ContratoTP2 { get; set; }
 
-        [NinjaScriptProperty, Range(1, 20)]
+        [NinjaScriptProperty, Range(0, 20)]
         [Display(Name = "Contratos en TP3", Order = 15, GroupName = "3. Riesgo",
-                 Description = "Contratos que salen en el tercer objetivo.")]
+                 Description = "Contratos que salen en el tercer objetivo. 0 = sin slot TP3 (operar con 1 o 2 contratos).")]
         public int ContratoTP3 { get; set; }
 
         // 4. Breakeven
