@@ -1,7 +1,9 @@
 // ============================================================
 // STATradeJournal.cs — Logging CSV de trades
-// Proyecto: SmoothTrendAI  |  Prefijo: STA
-// Ruta: Documents\NinjaTrader 8\logs\SmoothTrendAI_{yyyyMMdd}.csv
+// Compartido por SmoothTrendAI y STCFollower (cada uno pasa su
+// propio strategyName a Open()/OpenRejectedLog() para no mezclar
+// sus trades en el mismo archivo).
+// Ruta: Documents\NinjaTrader 8\logs\{strategyName}_{yyyyMMdd}[_{cuenta}].csv
 // ============================================================
 using System;
 using System.Globalization;
@@ -54,6 +56,7 @@ namespace NinjaTrader.NinjaScript.Strategies
         public double StopTicks    { get; set; }
         public bool   Tp1Hit       { get; set; }
         public bool   Tp2Hit       { get; set; }
+        public bool   Tp3Hit       { get; set; }
         public string ExitReason   { get; set; }
         public int    ConsecutiveLossesAtEntry { get; set; }
     }
@@ -97,10 +100,10 @@ namespace NinjaTrader.NinjaScript.Strategies
             "elliott_wave_position,elliott_wave_confidence,elliott_multiplier_applied," +
             "rsi_m15,volume_ratio," +
             "ai_confidence,ai_risk_adjustment,ai_setup_quality,ai_reason," +
-            "stop_ticks,tp1_hit,tp2_hit,exit_reason," +
+            "stop_ticks,tp1_hit,tp2_hit,tp3_hit,exit_reason," +
             "consecutive_losses_at_entry";
 
-        public void Open(string instrument, string accountName = null)
+        public void Open(string instrument, string accountName = null, string strategyName = "SmoothTrendAI")
         {
             try
             {
@@ -113,7 +116,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 // Sufijo de cuenta evita que dos cuentas corriendo la misma estrategia
                 // compitan por el mismo archivo (lock exclusivo) y mezclen/dupliquen trades.
                 string suffix   = string.IsNullOrEmpty(accountName) ? "" : "_" + SanitizeForFileName(accountName);
-                string filePath = Path.Combine(logDir, $"SmoothTrendAI_{fecha}{suffix}.csv");
+                string filePath = Path.Combine(logDir, $"{strategyName}_{fecha}{suffix}.csv");
 
                 bool esNuevo = !File.Exists(filePath);
                 _writer = new StreamWriter(filePath, append: true, encoding: Encoding.UTF8);
@@ -132,7 +135,7 @@ namespace NinjaTrader.NinjaScript.Strategies
             }
         }
 
-        public void OpenRejectedLog()
+        public void OpenRejectedLog(string strategyName = "SmoothTrendAI")
         {
             try
             {
@@ -142,7 +145,7 @@ namespace NinjaTrader.NinjaScript.Strategies
 
                 Directory.CreateDirectory(logDir);
                 string fecha    = DateTime.Now.ToString("yyyyMMdd");
-                string filePath = Path.Combine(logDir, $"SmoothTrendAI_rejected_{fecha}.csv");
+                string filePath = Path.Combine(logDir, $"{strategyName}_rejected_{fecha}.csv");
 
                 bool esNuevo = !File.Exists(filePath);
                 _rejectedWriter = new StreamWriter(filePath, append: true, encoding: Encoding.UTF8);
@@ -251,6 +254,7 @@ namespace NinjaTrader.NinjaScript.Strategies
                 r.StopTicks.ToString("F1", Inv),
                 r.Tp1Hit ? "1" : "0",
                 r.Tp2Hit ? "1" : "0",
+                r.Tp3Hit ? "1" : "0",
                 Esc(r.ExitReason ?? ""),
                 r.ConsecutiveLossesAtEntry.ToString(Inv)
             );

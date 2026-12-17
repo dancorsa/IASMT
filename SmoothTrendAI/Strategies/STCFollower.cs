@@ -14,6 +14,8 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.ComponentModel.DataAnnotations;
+using System.Globalization;
+using System.IO;
 using System.Windows.Media;
 using NinjaTrader.Cbi;
 using NinjaTrader.Data;
@@ -54,6 +56,31 @@ namespace NinjaTrader.NinjaScript.Strategies
         private int      _lastSetupBar    = -999;
         private double   _lastExitPrice   = 0;
         private ADX      _adx;
+        private STCMarketFilter _mkt;   // rango / volatilidad / extensión respecto a la nube
+
+        // BigFlow (GammaContext v1.5, opcional): niveles de operaciones grandes
+        private STCBigFlowLink _bf;
+        private StreamWriter   _bfCsv;
+        private string         _bfCsvBase;
+        private string         _bfDash = "—  desactivado";
+
+        // Atribución de salida: qué bracket causó el último fill de cierre
+        private bool   _tp1Hit;
+        private bool   _tp2Hit;
+        private bool   _tp3Hit;
+        private string _lastFillReason;
+
+        // Contratos efectivos por slot (recortados una vez al iniciar si
+        // ContratoTP1+TP2+TP3 excede MaxContracts) — ver State.DataLoaded
+        private int _effTp1Qty;
+        private int _effTp2Qty;
+        private int _effTp3Qty;
+
+        // Contratos realmente enviados por slot en el trade activo (para no
+        // enviar salidas a slots que no se abrieron: modo 1 o 2 contratos)
+        private int _actTp1Qty;
+        private int _actTp2Qty;
+        private int _actTp3Qty;
 
         // Tiempo en posición
         private int _entryBar = -1;
@@ -109,9 +136,9 @@ namespace NinjaTrader.NinjaScript.Strategies
                 MinStopTicks        = 20;
                 UseFixedContracts   = true;
                 FixedContracts      = 6;
-                ContratoTP1         = 2;
-                ContratoTP2         = 2;
-                ContratoTP3         = 2;
+                ContratoTP1         = 4;
+                ContratoTP2         = 1;
+                ContratoTP3         = 1;
                 TP1Ratio            = 1.0;
                 TP2Ratio            = 2.0;
                 TP3Ratio            = 3.0;
@@ -122,21 +149,48 @@ namespace NinjaTrader.NinjaScript.Strategies
                 BreakEvenLockTicks = 4;
 
                 // Límites diarios y semanales
-                MaxDailyLossPct  = 0.018;
-                MaxDailyTrades   = 10;
-                MaxConsecLosses  = 3;
+                MaxDailyLossPct  = 0.015;
+                MaxDailyTrades   = 4;
+                MaxConsecLosses  = 2;
                 MaxWeeklyTrades  = 30;
                 MaxWeeklyLossPct = 0.05;
 
                 // Sesión
                 UseTimeFilter     = true;
-                HoraInicio        = 930;    // 9:30 — apertura RTH
-                HoraFin           = 1530;   // 15:30
+                HoraInicio        = 1000;   // 10:00 — mercado maduro post-apertura
+                HoraFin           = 1500;   // 15:00 — antes del cierre errático
 
                 // ADX: filtro de mercado lateral/neutral
                 UseADXFilter      = true;
                 ADXPeriod         = 14;
                 ADXMinTrend       = 15;     // MNQ Range100: H-L constante aplana ADX → umbral 15
+
+                // Condiciones de mercado (ver STCMarketFilter)
+                // Validación 2026-12-10 (MNQ jun–dic, 321 trades reales + 2047 señales
+                // simuladas): rango y volatilidad NO mejoraron resultados (lo bloqueado
+                // rendía igual o mejor) → apagados por defecto. Solo la extensión mostró
+                // una mejora consistente (débil) con umbral ~0.5–0.75 ATR.
+                UseRangeFilter      = false;
+                ChopMax             = 61.8;  // Choppiness(14) > 61.8 = rango
+                MaxCloudFlips       = 3;     // >3 cambios de color de nube en 30 barras = whipsaw
+                UseVolatilityFilter = false;
+                VolSpikeMax         = 3.0;   // ATR5/ATR50 o velocidad de barras 5/50 > 3× = spike
+                UseExtensionFilter  = true;
+                MaxExtensionATR     = 0.75;  // cierre a >0.75 ATR del borde de la nube = extendido
+
+                // BigFlow (GammaContext v1.5) — encendido por decisión del usuario (2026-12-17),
+                // aún sin validar con Tick Replay. Sin GammaContext/licencia o sin datos
+                // (histórico sin Tick Replay) el filtro no bloquea nada: deja pasar la señal.
+                UseBigFlow              = true;
+                UseBigFlowRoomFilter    = true;
+                BigFlowRoomFactor       = 1.0;   // el nivel en contra debe estar más allá de 1.0 × distancia a TP1
+                BigFlowConsistentBidAsk = false; // false = BigTrades
+                BigFlowMinVolume        = 50;
+                BigFlowAggWindowMs      = 300;
+                BigFlowExtremeBars      = 20;
+                BigFlowExtremeTolTicks  = 4;
+                BigFlowLicenseKey       = "";    // vacío = la del GEX Panel de GammaContext
+                BigFlowLogCsv           = true;
 
                 // Cooldown: evitar doble entrada en el mismo pullback
                 SetupCooldownBars = 3;
@@ -200,15 +254,52 @@ namespace NinjaTrader.NinjaScript.Strategies
                     10, Brushes.Cyan, Brushes.Orange,
                     false, false, false, "Claude", "", 0.60,
                     false, false, false, false, false, false,
-                    3, 2.0, 4.0);
+                    3, 2.0, 4.0, ADXPeriod, ADXMinTrend);
 
                 _cloudUpBrush   = new SolidColorBrush(Color.FromArgb(28, 0, 180, 255));
                 _cloudDownBrush = new SolidColorBrush(Color.FromArgb(28, 255, 120, 0));
                 _cloudUpBrush.Freeze();
                 _cloudDownBrush.Freeze();
 
-                _journal.Open(Instrument.FullName, Account?.Name);
+                _journal.Open(Instrument.FullName, Account?.Name, "STCFollower");
                 _adx = ADX(ADXPeriod);
+                _mkt = new STCMarketFilter
+                {
+                    UseChop         = UseRangeFilter,
+                    ChopMax         = ChopMax,
+                    UseFlips        = UseRangeFilter,
+                    MaxFlips        = MaxCloudFlips,
+                    UseVolSpike     = UseVolatilityFilter,
+                    VolSpikeMax     = VolSpikeMax,
+                    UseExtension    = UseExtensionFilter,
+                    MaxExtensionATR = MaxExtensionATR
+                };
+
+                if (UseBigFlow) IniciarBigFlow();
+
+                // ── Tope de contratos: ContratoTP1+TP2+TP3 nunca debe superar
+                // MaxContracts, sin importar qué se configure en los 3 campos.
+                // Se calcula una sola vez al iniciar; recorta primero TP3, luego
+                // TP2, dejando TP1 con mínimo 1 (prioriza el objetivo más cercano).
+                if (UseFixedContracts)
+                {
+                    _effTp1Qty = Math.Max(1, ContratoTP1);
+                    _effTp2Qty = Math.Max(0, ContratoTP2);
+                    _effTp3Qty = Math.Max(0, ContratoTP3);
+
+                    int totalConfigurado = _effTp1Qty + _effTp2Qty + _effTp3Qty;
+                    if (totalConfigurado > MaxContracts)
+                    {
+                        int exceso = totalConfigurado - MaxContracts;
+                        int recorte = Math.Min(_effTp3Qty, exceso); _effTp3Qty -= recorte; exceso -= recorte;
+                        recorte = Math.Min(_effTp2Qty, exceso); _effTp2Qty -= recorte; exceso -= recorte;
+                        recorte = Math.Min(_effTp1Qty - 1, exceso); _effTp1Qty -= recorte; exceso -= recorte;
+
+                        Print($"[STCFollower] ⚠ Contratos configurados (TP1={ContratoTP1}+TP2={ContratoTP2}+TP3={ContratoTP3}={totalConfigurado}) " +
+                              $"superan MaxContracts={MaxContracts}. Entrando con TP1={_effTp1Qty} TP2={_effTp2Qty} TP3={_effTp3Qty} " +
+                              $"(total={_effTp1Qty + _effTp2Qty + _effTp3Qty}) — ajusta el template para que coincida.");
+                    }
+                }
             }
             else if (State == State.Realtime)
             {
@@ -233,6 +324,7 @@ namespace NinjaTrader.NinjaScript.Strategies
             else if (State == State.Terminated)
             {
                 _journal?.Dispose();
+                CerrarBigFlowCsv();
             }
         }
 
@@ -249,6 +341,11 @@ namespace NinjaTrader.NinjaScript.Strategies
                 BackBrushes[0] = _cloud.CurrentCloudColor == "Up" ? _cloudUpBrush : _cloudDownBrush;
             }
 
+            // ── Condiciones de mercado: actualizar en TODAS las barras (también
+            // históricas) para que los buffers estén calientes al pasar a realtime.
+            if (_cloud != null && _cloud.TriggerValue > 0)
+                _mkt.Update(Time[0], High[0], Low[0], Close[0], _cloud.TriggerValue, _cloud.SmoothValue);
+
             // ── Tablero de condiciones ────────────────────────────────────────
             if (ShowDashboard && _cloud != null && _adx != null)
                 DibujarTablero();
@@ -256,7 +353,7 @@ namespace NinjaTrader.NinjaScript.Strategies
             // ── Detectar cierre por broker (stop o TP llenó) ─────────────────
             if (_positionOpen && Position.MarketPosition == MarketPosition.Flat)
             {
-                FinalizarPosicion("BrokerExit");
+                FinalizarPosicion(_lastFillReason ?? "BrokerExit");
                 return;
             }
             if (_entrySubmitted && !_positionOpen) return;   // esperando fill
@@ -379,6 +476,15 @@ namespace NinjaTrader.NinjaScript.Strategies
                 return;
             }
 
+            // ── Filtro de mercado: rango, volatilidad extrema, precio extendido ──
+            string razonMkt;
+            if (!_mkt.Permite(direction == "LONG", out razonMkt))
+            {
+                _dashSignalStatus = $"⚠ {razonMkt}";
+                Print($"[STC-DIAG] BLOQUEADO Mercado: {direction} {setupType} {razonMkt}");
+                return;
+            }
+
             // ── Filtro tasa de barras ─────────────────────────────────────────
             if (UseBarRateFilter)
             {
@@ -453,6 +559,9 @@ namespace NinjaTrader.NinjaScript.Strategies
                 elliottMultiplier: 1.0,
                 marketContext:     "Bullish");
 
+            // ── BigFlow: ¿hay un nivel de operaciones grandes antes del TP1? ─
+            if (!EvaluarBigFlow(direction, setupType, risk)) return;
+
             // ── Filtro R:R mínimo ─────────────────────────────────────────────
             if (UseMinRR)
             {
@@ -483,9 +592,9 @@ namespace NinjaTrader.NinjaScript.Strategies
 
             if (UseFixedContracts)
             {
-                tp1Qty = Math.Max(1, ContratoTP1);
-                tp2Qty = Math.Max(0, ContratoTP2);
-                tp3Qty = Math.Max(0, ContratoTP3);
+                tp1Qty = _effTp1Qty;
+                tp2Qty = _effTp2Qty;
+                tp3Qty = _effTp3Qty;
             }
             else
             {
@@ -547,6 +656,9 @@ namespace NinjaTrader.NinjaScript.Strategies
                 else            { if (isLong) EnterLong       (tp3Qty, n3);            else EnterShort      (tp3Qty, n3);            }
             }
 
+            _actTp1Qty          = tp1Qty;
+            _actTp2Qty          = tp2Qty;
+            _actTp3Qty          = tp3Qty;
             _entrySubmitted     = true;
             _positionOpen       = false;
             _activeDirection    = direction;
@@ -558,6 +670,10 @@ namespace NinjaTrader.NinjaScript.Strategies
             _activeTarget3      = target3Price;
             _breakEvenTriggered = false;
             _lastExitPrice      = 0;
+            _tp1Hit             = false;
+            _tp2Hit             = false;
+            _tp3Hit             = false;
+            _lastFillReason     = null;
             _entryBar           = CurrentBar;
 
             _activeRecord = new STATradeRecord
@@ -627,9 +743,12 @@ namespace NinjaTrader.NinjaScript.Strategies
                 return;
             }
 
-            // Salida por cruce opuesto
-            if (isLong  && _cloud.HasCrossDownSignal) { CerrarPosicion("CloudCruce_Opuesto"); return; }
-            if (!isLong && _cloud.HasCrossUpSignal)   { CerrarPosicion("CloudCruce_Opuesto"); return; }
+            // Salida por cruce opuesto (mín 3 barras en trade para evitar falso cruce post-entrada)
+            if (CurrentBar - _entryBar >= 3)
+            {
+                if (isLong  && _cloud.HasCrossDownSignal) { CerrarPosicion("CloudCruce_Opuesto"); return; }
+                if (!isLong && _cloud.HasCrossUpSignal)   { CerrarPosicion("CloudCruce_Opuesto"); return; }
+            }
 
             // Breakeven: BreakEvenPoints=0 → activar en TP1; >0 → activar a X puntos de ganancia.
             // En modo TP1: n1 ya cierra ese bar, solo se mueve el stop de n2.
@@ -655,8 +774,8 @@ namespace NinjaTrader.NinjaScript.Strategies
                         _activeStopPrice = bePrice;
                         if (BreakEvenPoints > 0)
                             SetStopLoss(n1, CalculationMode.Price, bePrice, false);
-                        SetStopLoss(n2, CalculationMode.Price, bePrice, false);
-                        SetStopLoss(n3, CalculationMode.Price, bePrice, false);
+                        if (_actTp2Qty > 0) SetStopLoss(n2, CalculationMode.Price, bePrice, false);
+                        if (_actTp3Qty > 0) SetStopLoss(n3, CalculationMode.Price, bePrice, false);
                         string modo = BreakEvenPoints <= 0 ? "TP1" : $"{BreakEvenPoints}pts";
                         Print($"[STCFollower] BE activado ({modo}) — stop→{bePrice:F2}");
                     }
@@ -667,11 +786,27 @@ namespace NinjaTrader.NinjaScript.Strategies
         // ─── Cerrar toda la posición (señal opuesta u otras salidas manuales) ─
         private void CerrarPosicion(string razon)
         {
-            bool isLong = _activeDirection == "LONG";
+            bool   isLong  = _activeDirection == "LONG";
+            string n1      = isLong ? "STC_TP1_Long"  : "STC_TP1_Short";
+            string n2      = isLong ? "STC_TP2_Long"  : "STC_TP2_Short";
+            string n3      = isLong ? "STC_TP3_Long"  : "STC_TP3_Short";
+            string exitSig = "STC_Salida_" + razon;
 
-            // ExitLong/Short con fromEntrySignal vacío = cerrar TODOS los slots
-            if (isLong) ExitLong (Position.Quantity, "STC_Salida_" + razon, "");
-            else        ExitShort(Position.Quantity, "STC_Salida_" + razon, "");
+            // Salir de cada slot abierto explícitamente para garantizar la cancelación
+            // de sus brackets. Los slots con 0 contratos (modo 1 o 2 contratos)
+            // nunca se enviaron: no se les manda salida.
+            if (isLong)
+            {
+                if (_actTp1Qty > 0) ExitLong(0, exitSig, n1);
+                if (_actTp2Qty > 0) ExitLong(0, exitSig, n2);
+                if (_actTp3Qty > 0) ExitLong(0, exitSig, n3);
+            }
+            else
+            {
+                if (_actTp1Qty > 0) ExitShort(0, exitSig, n1);
+                if (_actTp2Qty > 0) ExitShort(0, exitSig, n2);
+                if (_actTp3Qty > 0) ExitShort(0, exitSig, n3);
+            }
 
             FinalizarPosicion(razon);
         }
@@ -697,6 +832,9 @@ namespace NinjaTrader.NinjaScript.Strategies
                 _activeRecord.PnlTicks      = pnlTicks;
                 _activeRecord.PnlUsd        = pnlUsd;
                 _activeRecord.ExitReason    = razon;
+                _activeRecord.Tp1Hit        = _tp1Hit;
+                _activeRecord.Tp2Hit        = _tp2Hit;
+                _activeRecord.Tp3Hit        = _tp3Hit;
                 _journal.LogComplete(_activeRecord);
             }
 
@@ -718,6 +856,7 @@ namespace NinjaTrader.NinjaScript.Strategies
             _activeRecord       = null;
             _activeDirection    = "";
             _breakEvenTriggered = false;
+            _lastFillReason     = null;
             _lastSetupBar       = CurrentBar;  // cooldown reiniciado en salida para evitar reversión inmediata
         }
 
@@ -738,9 +877,23 @@ namespace NinjaTrader.NinjaScript.Strategies
                  execution.Order.OrderState != OrderState.PartFilled)) return;
 
             string name = execution.Order.Name ?? "";
-            if (name == "STC_TP1_Long" || name == "STC_TP1_Short" ||
-                name == "STC_TP2_Long" || name == "STC_TP2_Short" ||
-                name == "STC_TP3_Long" || name == "STC_TP3_Short")
+            bool   isSlotName = name == "STC_TP1_Long" || name == "STC_TP1_Short" ||
+                                 name == "STC_TP2_Long" || name == "STC_TP2_Short" ||
+                                 name == "STC_TP3_Long" || name == "STC_TP3_Short";
+
+            if (!isSlotName)
+            {
+                // Salida explícita vía CerrarPosicion (nombre "STC_Salida_*") — la razón
+                // ya la fija esa función directamente, aquí solo se registra el precio.
+                _lastExitPrice = price;
+                return;
+            }
+
+            bool isLong       = _activeDirection == "LONG";
+            bool isEntryFill  = (isLong  && execution.Order.OrderAction == OrderAction.Buy)
+                              || (!isLong && execution.Order.OrderAction == OrderAction.SellShort);
+
+            if (isEntryFill)
             {
                 // Solo registrar el trade al confirmar fill del broker
                 if (!_positionOpen)
@@ -750,11 +903,23 @@ namespace NinjaTrader.NinjaScript.Strategies
                 _entrySubmitted   = true;
                 _activeEntryPrice = price;
                 if (_activeRecord != null) _activeRecord.EntryPrice = price;
+                return;
             }
-            else
+
+            // Fill de cierre de un slot: mismo nombre que la entrada (NT8 reutiliza el
+            // Order.Name entre la orden de entrada y sus brackets), pero OrderAction ya
+            // no es de apertura. Distinguir stop de target por OrderType.
+            _lastExitPrice = price;
+            bool isStop = execution.Order.OrderType == OrderType.StopMarket
+                       || execution.Order.OrderType == OrderType.StopLimit;
+
+            if (isStop)
             {
-                _lastExitPrice = price;
+                _lastFillReason = "StopLoss";
             }
+            else if (name.Contains("TP1")) { _tp1Hit = true; _lastFillReason = "TP1"; }
+            else if (name.Contains("TP2")) { _tp2Hit = true; _lastFillReason = "TP2"; }
+            else if (name.Contains("TP3")) { _tp3Hit = true; _lastFillReason = "TP3"; }
         }
 
         protected override void OnOrderUpdate(Order order, double limitPrice,
@@ -787,6 +952,101 @@ namespace NinjaTrader.NinjaScript.Strategies
         }
 
         // ─── Tablero de condiciones ───────────────────────────────────────────
+        // ─── BigFlow (GammaContext v1.5) ─────────────────────────────────────
+        private void IniciarBigFlow()
+        {
+            _bf = new STCBigFlowLink();
+            if (!_bf.Crear(this, BigFlowLicenseKey, BigFlowConsistentBidAsk,
+                           BigFlowMinVolume, BigFlowAggWindowMs, BigFlowExtremeBars, BigFlowExtremeTolTicks))
+            {
+                _bfDash = $"✗  no disponible: {_bf.Error}";
+                Print($"[STC-BF] BigFlow no disponible: {_bf.Error} — la estrategia sigue SIN este filtro.");
+                return;
+            }
+            _bfDash = UseBigFlowRoomFilter ? "✓  activo" : "—  solo registro";
+            if (Bars != null && !Bars.IsTickReplay)
+                Print("[STC-BF] ⚠ Tick Replay desactivado: BigFlow no tendrá datos en las barras históricas " +
+                      "(actívalo en la serie de datos para backtest o para precargar el chart).");
+
+            if (BigFlowLogCsv)
+            {
+                try
+                {
+                    string dir = Path.Combine(NinjaTrader.Core.Globals.UserDataDir, "STC_BigFlow");
+                    Directory.CreateDirectory(dir);
+                    string inst = (Instrument?.FullName ?? "NA").Replace(' ', '_');
+                    _bfCsvBase  = Path.Combine(dir, $"STC_BF_{inst}_{DateTime.Now:yyyyMMdd_HHmmss}_{GetHashCode():X}");
+                    _bfCsv      = new StreamWriter(_bfCsvBase + "_signals.csv", false);
+                    _bfCsv.WriteLine("time,bar,state,direction,setup,close,stop,tp1,tp2,support,resistance,level_against," +
+                                     "room_pts,tp1_dist_pts,room_ratio,bubble_dir,bubble_vol,bubble_price,bubble_bar,big_buy,big_sell,blocked");
+                }
+                catch (Exception ex) { _bfCsv = null; Print($"[STC-BF] No se pudo crear el CSV: {ex.Message}"); }
+            }
+        }
+
+        /// <summary>true = la señal puede seguir; false = bloqueada por BigFlow.</summary>
+        private bool EvaluarBigFlow(string direction, string setupType, STARiskParameters risk)
+        {
+            if (_bf == null || !_bf.Ok) return true;
+            _bf.Sincronizar();
+
+            bool   isLong  = direction == "LONG";
+            double tp1Dist = Math.Abs(risk.Target1Price - Close[0]);
+            double lvl     = _bf.NivelEnContra(isLong, Close[0]);
+            double room    = double.IsNaN(lvl) ? double.NaN : Math.Abs(lvl - Close[0]);
+            double ratio   = double.IsNaN(room) || tp1Dist <= 0 ? double.NaN : room / tp1Dist;
+            bool   blocked = UseBigFlowRoomFilter && !double.IsNaN(ratio) && ratio < BigFlowRoomFactor;
+
+            if (_bfCsv != null)
+            {
+                var c = CultureInfo.InvariantCulture;
+                _bfCsv.WriteLine(string.Join(",",
+                    Time[0].ToString("yyyy-MM-dd HH:mm:ss", c), CurrentBar.ToString(c), State.ToString(),
+                    direction, setupType,
+                    STCBigFlowLink.F(Close[0]), STCBigFlowLink.F(risk.StopPrice),
+                    STCBigFlowLink.F(risk.Target1Price), STCBigFlowLink.F(risk.Target2Price),
+                    STCBigFlowLink.F(_bf.Soporte), STCBigFlowLink.F(_bf.Resistencia), STCBigFlowLink.F(lvl),
+                    STCBigFlowLink.F(room), STCBigFlowLink.F(tp1Dist), STCBigFlowLink.F(ratio),
+                    STCBigFlowLink.F(_bf.BurbujaDir), STCBigFlowLink.F(_bf.BurbujaVol),
+                    STCBigFlowLink.F(_bf.BurbujaPrecio), STCBigFlowLink.F(_bf.BurbujaBarra),
+                    STCBigFlowLink.F(_bf.CompraGrande), STCBigFlowLink.F(_bf.VentaGrande),
+                    blocked ? "1" : "0"));
+                _bfCsv.Flush();
+            }
+
+            string nivel = double.IsNaN(lvl) ? "sin nivel en contra" : $"{(isLong ? "R" : "S")}={lvl:F2} espacio={room:F2} ({ratio:F2}×TP1)";
+            _bfDash = (UseBigFlowRoomFilter ? (blocked ? "✗  " : "✓  ") : "—  ") + nivel;
+            if (!blocked) return true;
+
+            _dashSignalStatus = $"⚠ BIGFLOW  {nivel}  <{BigFlowRoomFactor:F2}×TP1";
+            Print($"[STC-DIAG] BLOQUEADO BigFlow: {direction} {setupType} {nivel} < {BigFlowRoomFactor:F2}×TP1");
+            return false;
+        }
+
+        // Al terminar (backtest o al deshabilitar): trades reales del run para cruzarlos con las señales.
+        private void CerrarBigFlowCsv()
+        {
+            if (_bfCsv == null) return;
+            try
+            {
+                _bfCsv.Dispose();
+                _bfCsv = null;
+                using (var w = new StreamWriter(_bfCsvBase + "_trades.csv", false))
+                {
+                    var c = CultureInfo.InvariantCulture;
+                    w.WriteLine("entry_time,exit_time,entry_name,exit_name,direction,qty,entry_price,exit_price,profit_points,profit_currency");
+                    foreach (Trade t in SystemPerformance.AllTrades)
+                        w.WriteLine(string.Join(",",
+                            t.Entry.Time.ToString("yyyy-MM-dd HH:mm:ss", c), t.Exit.Time.ToString("yyyy-MM-dd HH:mm:ss", c),
+                            t.Entry.Name, t.Exit.Name, t.Entry.MarketPosition.ToString(), t.Quantity.ToString(c),
+                            t.Entry.Price.ToString(c), t.Exit.Price.ToString(c),
+                            t.ProfitPoints.ToString(c), t.ProfitCurrency.ToString(c)));
+                }
+                Print($"[STC-BF] CSV guardados: {_bfCsvBase}_signals.csv / _trades.csv");
+            }
+            catch (Exception ex) { Print($"[STC-BF] Error cerrando CSV: {ex.Message}"); }
+        }
+
         private void DibujarTablero()
         {
             const string V  = "✓";
@@ -811,6 +1071,11 @@ namespace NinjaTrader.NinjaScript.Strategies
             bool   adxOk  = !UseADXFilter || Math.Round(adxVal, 1) >= ADXMinTrend;
             string adxStr = UseADXFilter
                 ? $"{(adxOk ? V : X)}  {adxVal:F1}  (mín {ADXMinTrend})"
+                : $"{NA}  desactivado";
+
+            // Condiciones de mercado
+            string mktStr = (UseRangeFilter || UseVolatilityFilter || UseExtensionFilter)
+                ? $"{(_mkt.IsRange || _mkt.IsVolatile ? X : V)}  {_mkt.Resumen()}"
                 : $"{NA}  desactivado";
 
             // Cooldown
@@ -840,6 +1105,8 @@ namespace NinjaTrader.NinjaScript.Strategies
                 "─────────────────────────────────────────\n" +
                 $" Horario : {timeStr}\n"                     +
                 $" ADX     : {adxStr}\n"                      +
+                $" Mercado : {mktStr}\n"                      +
+                $" BigFlow : {_bfDash}\n"                      +
                 $" Cooldown: {coolStr}\n"                     +
                 $" Riesgo  : {riskStr}\n"                     +
                 "─────────────────────────────────────────\n" +
@@ -946,14 +1213,14 @@ namespace NinjaTrader.NinjaScript.Strategies
                  Description = "Contratos que salen en el primer objetivo. Solo aplica con 'Usar contratos fijos' activo.")]
         public int ContratoTP1 { get; set; }
 
-        [NinjaScriptProperty, Range(1, 20)]
+        [NinjaScriptProperty, Range(0, 20)]
         [Display(Name = "Contratos en TP2", Order = 14, GroupName = "3. Riesgo",
-                 Description = "Contratos que salen en el segundo objetivo.")]
+                 Description = "Contratos que salen en el segundo objetivo. 0 = sin slot TP2 (operar con 1 contrato).")]
         public int ContratoTP2 { get; set; }
 
-        [NinjaScriptProperty, Range(1, 20)]
+        [NinjaScriptProperty, Range(0, 20)]
         [Display(Name = "Contratos en TP3", Order = 15, GroupName = "3. Riesgo",
-                 Description = "Contratos que salen en el tercer objetivo.")]
+                 Description = "Contratos que salen en el tercer objetivo. 0 = sin slot TP3 (operar con 1 o 2 contratos).")]
         public int ContratoTP3 { get; set; }
 
         // 4. Breakeven
@@ -1036,12 +1303,12 @@ namespace NinjaTrader.NinjaScript.Strategies
         [Display(Name = "Filtro tasa de barras (mercado muerto/caótico)", Order = 9, GroupName = "8. Entrada y calidad")]
         public bool UseBarRateFilter { get; set; }
 
-        [NinjaScriptProperty, Range(1, 30)]
+        [NinjaScriptProperty, Range(1, 60)]
         [Display(Name = "Barras/hora mínimas", Order = 10, GroupName = "8. Entrada y calidad",
                  Description = "Por debajo = mercado muerto. No opera.")]
         public int MinBarsPerHour { get; set; }
 
-        [NinjaScriptProperty, Range(10, 200)]
+        [NinjaScriptProperty, Range(10, 700)]
         [Display(Name = "Barras/hora máximas", Order = 11, GroupName = "8. Entrada y calidad",
                  Description = "Por encima = mercado caótico. No opera.")]
         public int MaxBarsPerHour { get; set; }
@@ -1094,6 +1361,85 @@ namespace NinjaTrader.NinjaScript.Strategies
                  Order = 7, GroupName = "6. Sesión",
                  Description = "ADX < este valor = mercado sin tendencia definida. Recomendado: 20–25.")]
         public int ADXMinTrend { get; set; }
+
+        // 9. Condiciones de mercado
+        [NinjaScriptProperty]
+        [Display(Name = "Filtro de rango (Choppiness + whipsaw de nube)", Order = 1, GroupName = "9. Condiciones de mercado",
+                 Description = "No opera si el Choppiness Index(14) supera el máximo o la nube cambió de color demasiadas veces en las últimas 30 barras.")]
+        public bool UseRangeFilter { get; set; }
+
+        [NinjaScriptProperty, Range(40.0, 100.0)]
+        [Display(Name = "Choppiness máximo", Order = 2, GroupName = "9. Condiciones de mercado",
+                 Description = "Por encima = rango. Clásico 61.8; subir a 65–70 si bloquea demasiado.")]
+        public double ChopMax { get; set; }
+
+        [NinjaScriptProperty, Range(1, 30)]
+        [Display(Name = "Cambios de nube máx. (30 barras)", Order = 3, GroupName = "9. Condiciones de mercado",
+                 Description = "Más cambios de color que este valor en las últimas 30 barras = whipsaw.")]
+        public int MaxCloudFlips { get; set; }
+
+        [NinjaScriptProperty]
+        [Display(Name = "Filtro de volatilidad extrema", Order = 4, GroupName = "9. Condiciones de mercado",
+                 Description = "No opera durante spikes: ATR(5)/ATR(50) o velocidad de formación de barras 5 vs 50 (barras Range).")]
+        public bool UseVolatilityFilter { get; set; }
+
+        [NinjaScriptProperty, Range(1.2, 20.0)]
+        [Display(Name = "Ratio máximo de volatilidad", Order = 5, GroupName = "9. Condiciones de mercado",
+                 Description = "Ej: 3.0 = bloquear si las últimas 5 barras son 3× más amplias o 3× más rápidas que el promedio de 50.")]
+        public double VolSpikeMax { get; set; }
+
+        [NinjaScriptProperty]
+        [Display(Name = "Filtro precio alejado de la nube", Order = 6, GroupName = "9. Condiciones de mercado",
+                 Description = "No opera si el cierre está demasiado lejos del borde de la nube en la dirección de la señal.")]
+        public bool UseExtensionFilter { get; set; }
+
+        [NinjaScriptProperty, Range(0.1, 20.0)]
+        [Display(Name = "Extensión máxima (× ATR)", Order = 7, GroupName = "9. Condiciones de mercado",
+                 Description = "Distancia cierre ↔ borde de la nube en múltiplos del ATR(50). En Range bars 1 ATR ≈ 1 barra.")]
+        public double MaxExtensionATR { get; set; }
+
+        // 10. BigFlow (GammaContext v1.5)
+        [NinjaScriptProperty]
+        [Display(Name = "Leer BigFlow de GammaContext", Order = 1, GroupName = "10. BigFlow (GammaContext)",
+                 Description = "Requiere GammaContext v1.5+ con licencia. En histórico/backtest requiere Tick Replay. Sin GammaContext se ignora.")]
+        public bool UseBigFlow { get; set; }
+
+        [NinjaScriptProperty]
+        [Display(Name = "Bloquear si hay nivel BigFlow antes del TP1", Order = 2, GroupName = "10. BigFlow (GammaContext)",
+                 Description = "LONG: resistencia BigFlow por encima más cerca que el TP1. SHORT: soporte por debajo. Apagado = solo registra.")]
+        public bool UseBigFlowRoomFilter { get; set; }
+
+        [NinjaScriptProperty, Range(0.1, 5.0)]
+        [Display(Name = "Espacio mínimo (× distancia a TP1)", Order = 3, GroupName = "10. BigFlow (GammaContext)",
+                 Description = "1.0 = el nivel debe estar más allá del TP1. 0.5 = basta con la mitad del camino.")]
+        public double BigFlowRoomFactor { get; set; }
+
+        [Display(Name = "Modo ConsistentBidAsk (apagado = BigTrades)", Order = 4, GroupName = "10. BigFlow (GammaContext)")]
+        public bool BigFlowConsistentBidAsk { get; set; }
+
+        [NinjaScriptProperty, Range(1, 100000)]
+        [Display(Name = "Volumen mínimo de burbuja", Order = 5, GroupName = "10. BigFlow (GammaContext)")]
+        public int BigFlowMinVolume { get; set; }
+
+        [Range(1, 60000)]
+        [Display(Name = "Ventana de agregación (ms)", Order = 6, GroupName = "10. BigFlow (GammaContext)")]
+        public int BigFlowAggWindowMs { get; set; }
+
+        [Range(1, 1000)]
+        [Display(Name = "Barras para extremo", Order = 7, GroupName = "10. BigFlow (GammaContext)")]
+        public int BigFlowExtremeBars { get; set; }
+
+        [Range(0, 1000)]
+        [Display(Name = "Tolerancia de extremo (ticks)", Order = 8, GroupName = "10. BigFlow (GammaContext)")]
+        public int BigFlowExtremeTolTicks { get; set; }
+
+        [Display(Name = "Licencia (vacío = la del GEX Panel)", Order = 9, GroupName = "10. BigFlow (GammaContext)",
+                 Description = "Si se deja vacío se usa la licencia guardada por el GEX Panel de GammaContext en este equipo.")]
+        public string BigFlowLicenseKey { get; set; }
+
+        [Display(Name = "Registrar señales en CSV", Order = 10, GroupName = "10. BigFlow (GammaContext)",
+                 Description = "Documents\\NinjaTrader 8\\STC_BigFlow\\ — señales con su contexto BigFlow y trades del run, para validar.")]
+        public bool BigFlowLogCsv { get; set; }
 
         // 7. Visualización
         [NinjaScriptProperty]
