@@ -525,6 +525,42 @@
         <Increment>1</Increment>
         <Max xsi:type="xsd:boolean">true</Max>
         <Min xsi:type="xsd:boolean">true</Min>
+        <Name>UseBigFlow</Name>
+        <ParameterTypeSerializable>System.Boolean, mscorlib, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</ParameterTypeSerializable>
+        <ValueSerializable>True</ValueSerializable>
+      </Parameter>
+      <Parameter>
+        <EnumValuesSerializable />
+        <Increment>1</Increment>
+        <Max xsi:type="xsd:boolean">true</Max>
+        <Min xsi:type="xsd:boolean">true</Min>
+        <Name>UseBigFlowRoomFilter</Name>
+        <ParameterTypeSerializable>System.Boolean, mscorlib, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</ParameterTypeSerializable>
+        <ValueSerializable>True</ValueSerializable>
+      </Parameter>
+      <Parameter>
+        <EnumValuesSerializable />
+        <Increment>1</Increment>
+        <Max xsi:type="xsd:double">1</Max>
+        <Min xsi:type="xsd:double">1</Min>
+        <Name>BigFlowRoomFactor</Name>
+        <ParameterTypeSerializable>System.Double, mscorlib, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</ParameterTypeSerializable>
+        <ValueSerializable>1</ValueSerializable>
+      </Parameter>
+      <Parameter>
+        <EnumValuesSerializable />
+        <Increment>1</Increment>
+        <Max xsi:type="xsd:int">20</Max>
+        <Min xsi:type="xsd:int">20</Min>
+        <Name>BigFlowMinVolume</Name>
+        <ParameterTypeSerializable>System.Int32, mscorlib, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</ParameterTypeSerializable>
+        <ValueSerializable>20</ValueSerializable>
+      </Parameter>
+      <Parameter>
+        <EnumValuesSerializable />
+        <Increment>1</Increment>
+        <Max xsi:type="xsd:boolean">true</Max>
+        <Min xsi:type="xsd:boolean">true</Min>
         <Name>ShowCloudInStrategy</Name>
         <ParameterTypeSerializable>System.Boolean, mscorlib, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</ParameterTypeSerializable>
         <ValueSerializable>True</ValueSerializable>
@@ -674,6 +710,16 @@
       <VolSpikeMax>3</VolSpikeMax>
       <UseExtensionFilter>true</UseExtensionFilter>
       <MaxExtensionATR>0.75</MaxExtensionATR>
+      <UseBigFlow>true</UseBigFlow>
+      <UseBigFlowRoomFilter>true</UseBigFlowRoomFilter>
+      <BigFlowRoomFactor>1</BigFlowRoomFactor>
+      <BigFlowConsistentBidAsk>false</BigFlowConsistentBidAsk>
+      <BigFlowMinVolume>20</BigFlowMinVolume>
+      <BigFlowAggWindowMs>300</BigFlowAggWindowMs>
+      <BigFlowExtremeBars>20</BigFlowExtremeBars>
+      <BigFlowExtremeTolTicks>4</BigFlowExtremeTolTicks>
+      <BigFlowLicenseKey />
+      <BigFlowLogCsv>true</BigFlowLogCsv>
       <ShowCloudInStrategy>true</ShowCloudInStrategy>
       <ShowDashboard>true</ShowDashboard>
       <DashboardPosition>BottomLeft</DashboardPosition>
