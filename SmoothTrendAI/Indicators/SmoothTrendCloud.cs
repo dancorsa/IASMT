@@ -117,6 +117,10 @@ namespace NinjaTrader.NinjaScript.Indicators
         // ─── Filtro de condiciones de mercado (rango / volatilidad / extensión)
         private STCMarketFilter _mktFilter;
 
+        // ─── BigFlow (GammaContext v1.5, opcional): niveles de operaciones grandes
+        private NinjaTrader.NinjaScript.Strategies.STCBigFlowLink _bf;
+        private string _bfResumen = "";
+
         protected override void OnStateChange()
         {
             if (State == State.SetDefaults)
@@ -158,6 +162,14 @@ namespace NinjaTrader.NinjaScript.Indicators
                 ADXMinTrend             = 15;
                 UseMarketFilter         = true;
                 MktMaxExtensionATR      = 0.75;
+                UseBigFlowFilter        = true;
+                BigFlowRoomRisk         = 1.0;
+                BigFlowConsistentBidAsk = false;
+                BigFlowMinVolume        = 50;
+                BigFlowAggWindowMs      = 300;
+                BigFlowExtremeBars      = 20;
+                BigFlowExtremeTolTicks  = 4;
+                BigFlowLicenseKey       = "";
 
                 // Plot 0: TriggerLine (EMA rápida)
                 AddPlot(new Stroke(Brushes.DodgerBlue, 2), PlotStyle.Line, "TriggerLine");
@@ -188,6 +200,31 @@ namespace NinjaTrader.NinjaScript.Indicators
                     UseVolSpike     = false,
                     MaxExtensionATR = MktMaxExtensionATR
                 };
+                // BigFlow solo cuando el indicador dibuja flechas en un chart.
+                // Hospedado en una estrategia (STCFollower) no se crea: la estrategia
+                // ya carga su propio GCIBigFlow y aquí sería una segunda instancia.
+                _bf = null;
+                _bfResumen = "";
+                if (UseBigFlowFilter && (ShowSignalArrows || ShowType2Arrows)
+                    && !(Parent is NinjaTrader.NinjaScript.Strategies.Strategy))
+                {
+                    _bf = new NinjaTrader.NinjaScript.Strategies.STCBigFlowLink();
+                    if (_bf.Crear(this, BigFlowLicenseKey, BigFlowConsistentBidAsk,
+                                  BigFlowMinVolume, BigFlowAggWindowMs, BigFlowExtremeBars, BigFlowExtremeTolTicks))
+                    {
+                        _bfResumen = "activo";
+                        if (Bars != null && !Bars.IsTickReplay)
+                            Print("[STC] BigFlow: Tick Replay desactivado — en barras históricas no habrá datos " +
+                                  "(las flechas pasadas no se filtran por BigFlow).");
+                    }
+                    else
+                    {
+                        _bfResumen = "no disponible: " + _bf.Error;
+                        Print($"[STC] BigFlow no disponible: {_bf.Error} — el indicador sigue sin este filtro.");
+                        _bf = null;
+                    }
+                }
+
                 _barsInCurrentColor = 0;
                 _lastColorWasUp     = true;
                 _segmentStartBar    = 0;
@@ -491,11 +528,51 @@ namespace NinjaTrader.NinjaScript.Indicators
         // ─── Filtro de mercado: true = señal bloqueada (y registrada) ──────
         private bool MercadoBloquea(string direction, string setupType)
         {
-            if (!UseMarketFilter || _mktFilter == null) return false;
             string razon;
-            if (_mktFilter.Permite(direction == "LONG", out razon)) return false;
-            LogRechazada(direction, setupType, razon.Split(' ')[0], razon);
+            if (UseMarketFilter && _mktFilter != null && !_mktFilter.Permite(direction == "LONG", out razon))
+            {
+                LogRechazada(direction, setupType, razon.Split(' ')[0], razon);
+                return true;
+            }
+            return BigFlowBloquea(direction, setupType);
+        }
+
+        // ─── BigFlow: ¿hay un nivel de operaciones grandes antes del objetivo? ─
+        // Espacio medido en múltiplos del riesgo (distancia al stop), igual que
+        // STCFollower con TP1Ratio=1.0: 1.0 = el nivel debe estar a ≥ 1R.
+        private bool BigFlowBloquea(string direction, string setupType)
+        {
+            if (_bf == null || !_bf.Ok) return false;
+            _bf.Sincronizar();
+
+            bool   isLong = direction == "LONG";
+            double stopD  = DistanciaStop(isLong, setupType);
+            double lvl    = _bf.NivelEnContra(isLong, Close[0]);
+            if (double.IsNaN(lvl) || stopD <= 0)
+            {
+                _bfResumen = "sin nivel en contra";
+                return false;
+            }
+            double room  = Math.Abs(lvl - Close[0]);
+            double ratio = room / stopD;
+            _bfResumen = $"{(isLong ? "R" : "S")}={lvl:F2} espacio={room:F2} ({ratio:F2}R)";
+            if (ratio >= BigFlowRoomRisk) return false;
+
+            LogRechazada(direction, setupType, "BIGFLOW",
+                         $"nivel={lvl:F2} espacio={room:F2} ({ratio:F2}R < {BigFlowRoomRisk:F2}R)");
             return true;
+        }
+
+        // Mismo stop que dibujan los niveles de entrada (TrendStart / CloudPullback)
+        private double DistanciaStop(bool isLong, string setupType)
+        {
+            double atrP = CurrentBar >= 20 ? ATR(14)[0] : TickSize * 10;
+            if (setupType == "TrendStart")
+                return Math.Max(CloudWidth * 1.5, Math.Max(atrP * 1.3, 6 * TickSize));
+            double distV = isLong
+                ? Close[0] - (Low[0]  - LevelStopBufferTicks * TickSize)
+                : (High[0] + LevelStopBufferTicks * TickSize) - Close[0];
+            return Math.Max(distV, Math.Max(atrP * 1.3, 6 * TickSize));
         }
 
         // ─── Señal manual Tipo 2 con validación IA opcional ───────────────
@@ -801,6 +878,7 @@ namespace NinjaTrader.NinjaScript.Indicators
                 $"{vwapLinea}\n" +
                 regimenLinea +
                 (UseMarketFilter && _mktFilter != null ? $"Mercado: {_mktFilter.Resumen()}\n" : "") +
+                (UseBigFlowFilter && _bfResumen.Length > 0 ? $"BigFlow: {_bfResumen}\n" : "") +
                 $"IA   : {_lastAIDecision}\n" +
                 $"Filtros: {filtros}";
 
@@ -1125,6 +1203,43 @@ namespace NinjaTrader.NinjaScript.Indicators
                  Description = "Distancia del cierre al borde de la nube, en múltiplos del ATR(50). Por encima = precio demasiado alejado",
                  Order = 2, GroupName = "7. Filtro de Mercado")]
         public double MktMaxExtensionATR { get; set; }
+
+        // ─── Grupo 8. BigFlow (sin [NinjaScriptProperty] — no altera el factory) ──
+        // Solo afecta las flechas/alertas del indicador en el chart. Hospedado en
+        // STCFollower no se usa: la estrategia aplica su propio filtro BigFlow.
+
+        [Display(Name = "Filtrar por niveles BigFlow (GammaContext)",
+                 Description = "No dibuja la flecha si hay un nivel BigFlow en contra más cerca que el espacio mínimo. Requiere GammaContext v1.5+ con licencia; en histórico, Tick Replay.",
+                 Order = 1, GroupName = "8. BigFlow (GammaContext)")]
+        public bool UseBigFlowFilter { get; set; }
+
+        [Range(0.1, 5.0)]
+        [Display(Name = "Espacio mínimo hasta el nivel (× riesgo)",
+                 Description = "1.0 = el nivel BigFlow en contra debe estar al menos a 1 vez la distancia al stop (equivale al TP1 de STCFollower).",
+                 Order = 2, GroupName = "8. BigFlow (GammaContext)")]
+        public double BigFlowRoomRisk { get; set; }
+
+        [Display(Name = "Modo ConsistentBidAsk (apagado = BigTrades)", Order = 3, GroupName = "8. BigFlow (GammaContext)")]
+        public bool BigFlowConsistentBidAsk { get; set; }
+
+        [Range(1, 100000)]
+        [Display(Name = "Volumen mínimo de burbuja", Order = 4, GroupName = "8. BigFlow (GammaContext)")]
+        public int BigFlowMinVolume { get; set; }
+
+        [Range(1, 60000)]
+        [Display(Name = "Ventana de agregación (ms)", Order = 5, GroupName = "8. BigFlow (GammaContext)")]
+        public int BigFlowAggWindowMs { get; set; }
+
+        [Range(1, 1000)]
+        [Display(Name = "Barras para extremo", Order = 6, GroupName = "8. BigFlow (GammaContext)")]
+        public int BigFlowExtremeBars { get; set; }
+
+        [Range(0, 1000)]
+        [Display(Name = "Tolerancia de extremo (ticks)", Order = 7, GroupName = "8. BigFlow (GammaContext)")]
+        public int BigFlowExtremeTolTicks { get; set; }
+
+        [Display(Name = "Licencia (vacío = la del GEX Panel)", Order = 8, GroupName = "8. BigFlow (GammaContext)")]
+        public string BigFlowLicenseKey { get; set; }
 
         // ─── Accessor del plot VWAP ────────────────────────────────────────
         [Browsable(false)]
